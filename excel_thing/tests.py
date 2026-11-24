@@ -2,6 +2,10 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO, StringIO
 from pathlib import Path
+import importlib
+import os
+import subprocess
+import sys
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -11,7 +15,7 @@ from django.contrib.staticfiles.management.commands.runserver import (
     Command as DjangoRunserverCommand,
 )
 from django.middleware.csrf import get_token
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from openpyxl import Workbook
 
@@ -61,6 +65,17 @@ def zss_upload(rows, filename="zss.xlsx"):
     return SimpleUploadedFile(
         filename,
         content.getvalue(),
+        content_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+    )
+
+
+def sample_workbook_upload(filename, field_name):
+    path = Path(__file__).resolve().parent.parent / filename
+    return SimpleUploadedFile(
+        path.name,
+        path.read_bytes(),
         content_type=(
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         ),
@@ -145,12 +160,26 @@ class ExcelImportTests(TestCase):
         self.assertNotIn("ZSS Analysis", content)
         self.assertNotIn("zss_analysis_file", content)
         self.assertIn('id="inventoryFileInput"', content)
+        self.assertIn('id="inventoryFileName"', content)
+        self.assertIn('data-display-filename="inventoryFileName"', content)
         self.assertEqual(content.count("data-submit-on-change"), 2)
         self.assertNotIn("Import both demand files", content)
         self.assertNotIn("Replace demand data", content)
         self.assertNotIn("Replace inventory data", content)
         self.assertNotIn("Stored demand rows", content)
         self.assertNotIn("Stored inventory materials", content)
+        self.assertNotIn("exportSqlBtn", content)
+        self.assertNotIn("Export Data to SQL", content)
+        self.assertIn("Net Demand", content)
+        self.assertIn("Quantity Sum", content)
+
+    def test_hidden_elements_are_forced_hidden_by_css(self):
+        css_path = (
+            Path(__file__).parent / "static" / "excel_thing" / "css" / "styles.css"
+        )
+
+        self.assertIn("[hidden]", css_path.read_text())
+        self.assertIn("display: none !important", css_path.read_text())
 
     def test_demand_upload_replaces_demand_only(self):
         demand_upload = zss_upload(
@@ -379,10 +408,120 @@ class ExcelImportTests(TestCase):
         self.assertTrue(Inventory.objects.filter(pk=self.inventory.pk).exists())
         self.assertTrue(DemandRecord.objects.filter(pk=self.demand.pk).exists())
 
+    def test_real_inventory_workbook_imports(self):
+        upload = sample_workbook_upload(
+            "InventoryLevel.xlsx", "excel_file"
+        )
+
+        response = self.client.post(reverse("upload_inventory"), {"excel_file": upload})
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertGreater(Inventory.objects.count(), 1000)
+        self.assertFalse(
+            Inventory.objects.filter(item_class__istartswith="Total for Class").exists()
+        )
+        self.assertEqual(
+            Inventory.objects.get(item_number="WCHM00054").standard_cost,
+            Decimal("1.362287"),
+        )
+
+    def test_real_demand_workbook_imports(self):
+        upload = sample_workbook_upload(
+            "ZSS_ANALYSIS_PATTERN - 2026-09-18T071333.127.xls.xlsx",
+            "demand_center_file",
+        )
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertGreater(DemandRecord.objects.count(), 1000)
+        self.assertEqual(
+            set(DemandRecord.objects.values_list("record_type", flat=True)),
+            {"On-Hand Stock", "Actual Requirements", "Open Orders"},
+        )
+        self.assertIn("A20", set(DemandRecord.objects.values_list("work_center", flat=True)))
+
+    def test_inventory_table_paginates_large_imports(self):
+        Inventory.objects.bulk_create(
+            [
+                Inventory(
+                    item_class="PG",
+                    item_number=f"page-{index}",
+                    revision="",
+                    description="",
+                    standard_cost=1,
+                    on_hand=0,
+                    non_conform=0,
+                )
+                for index in range(105)
+            ]
+        )
+
+        first_page = self.client.get(reverse("index"))
+        self.assertEqual(len(first_page.context["inventory_items"]), 100)
+        self.assertEqual(first_page.context["inventory_page"].paginator.count, 106)
+
+        second_page = self.client.get(reverse("index"), {"inventory_page": 2})
+        self.assertEqual(len(second_page.context["inventory_items"]), 6)
+        self.assertContains(second_page, "Page 2 of 2")
+
+    @override_settings(REQUIRE_UPLOAD_LOGIN=True)
+    def test_upload_requires_login_when_enabled(self):
+        upload = zss_upload([["secured", "Part", "Piece", "Open Orders", 1, None, 1]])
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("admin:login"), response["Location"])
+        self.assertTrue(DemandRecord.objects.filter(pk=self.demand.pk).exists())
+
+    @override_settings(REQUIRE_UPLOAD_LOGIN=True)
+    def test_authenticated_upload_allowed_when_login_required(self):
+        user = get_user_model().objects.create_user(
+            username="uploader", password="unused"
+        )
+        self.client.force_login(user)
+        upload = zss_upload([["secured", "Part", "Piece", "Open Orders", 1, None, 1]])
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertEqual(
+            set(DemandRecord.objects.values_list("material", flat=True)), {"secured"}
+        )
+
+    @override_settings(REQUIRE_UPLOAD_LOGIN=True)
+    def test_login_link_shown_when_upload_login_required(self):
+        response = self.client.get(reverse("index"))
+
+        self.assertContains(response, "Sign in to upload")
+
+    def test_demand_form_error_is_rendered_without_field_label_markup(self):
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": "not-a-file"}
+        )
+
+        messages = list(response.wsgi_request._messages)
+        self.assertEqual(len(messages), 1)
+        self.assertNotIn("* demand_center_file", str(messages[0]))
+
 
 class ClearImportedDataCommandTests(TestCase):
+    @override_settings(CLEAR_IMPORTED_DATA_ON_START=True)
     @patch.object(DjangoRunserverCommand, "handle")
-    def test_runserver_startup_clears_imported_data(self, runserver_handle):
+    def test_runserver_startup_clears_imported_data_when_enabled(self, runserver_handle):
         DemandRecord.objects.create(
             material="startup-demand-marker",
             record_type="Open Orders",
@@ -406,6 +545,29 @@ class ClearImportedDataCommandTests(TestCase):
         self.assertEqual(DemandRecord.objects.count(), 0)
         self.assertEqual(Inventory.objects.count(), 0)
         self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
+        runserver_handle.assert_called_once()
+
+    @patch.object(DjangoRunserverCommand, "handle")
+    def test_runserver_startup_preserves_imported_data_by_default(self, runserver_handle):
+        DemandRecord.objects.create(
+            material="startup-demand-marker",
+            record_type="Open Orders",
+            calendar_day="2026-02-03",
+            quantity=1,
+        )
+        Inventory.objects.create(
+            item_class="FG",
+            item_number="startup-inventory-marker",
+            standard_cost=1,
+            on_hand=1,
+            non_conform=0,
+        )
+        runserver_handle.return_value = ""
+
+        call_command("runserver", verbosity=0)
+
+        self.assertEqual(DemandRecord.objects.count(), 1)
+        self.assertEqual(Inventory.objects.count(), 1)
         runserver_handle.assert_called_once()
 
     def test_command_clears_imported_tables_and_preserves_accounts(self):
@@ -442,3 +604,71 @@ class ClearImportedDataCommandTests(TestCase):
         context = render_mock.call_args.args[2]
         self.assertEqual(list(context["demand_records"]), [])
         self.assertEqual(list(context["inventory_items"]), [])
+
+
+class SettingsAndEntrypointTests(SimpleTestCase):
+    def _render_environment(self, **overrides):
+        env = dict(os.environ)
+        for name in (
+            "DEBUG",
+            "ALLOWED_HOSTS",
+            "CSRF_TRUSTED_ORIGINS",
+            "REQUIRE_UPLOAD_LOGIN",
+            "RENDER_EXTERNAL_URL",
+        ):
+            env.pop(name, None)
+        env.update(
+            {
+                "RENDER": "true",
+                "RENDER_EXTERNAL_HOSTNAME": "example.onrender.com",
+                "SECRET_KEY": "x" * 50,
+                "DJANGO_SETTINGS_MODULE": "mysite.settings",
+            }
+        )
+        env.update(overrides)
+        return env
+
+    def test_render_environment_disables_debug_and_trusts_render_origin(self):
+        code = "\n".join(
+            [
+                "from django.conf import settings",
+                "print(settings.DEBUG)",
+                "print(settings.REQUIRE_UPLOAD_LOGIN)",
+                "print('*' in settings.ALLOWED_HOSTS)",
+                "print(settings.CSRF_TRUSTED_ORIGINS)",
+                "print(settings.SECURE_SSL_REDIRECT)",
+                "print(settings.SECURE_PROXY_SSL_HEADER)",
+            ]
+        )
+        output = subprocess.check_output(
+            [sys.executable, "-c", code],
+            cwd=Path(__file__).resolve().parent.parent,
+            env=self._render_environment(),
+            text=True,
+        ).splitlines()
+
+        self.assertEqual(output[0], "False")
+        self.assertEqual(output[1], "True")
+        self.assertEqual(output[2], "False")
+        self.assertIn("https://example.onrender.com", output[3])
+        self.assertEqual(output[4], "True")
+        self.assertEqual(output[5], "('HTTP_X_FORWARDED_PROTO', 'https')")
+
+    def test_production_requires_an_explicit_secret_key(self):
+        env = self._render_environment()
+        env.pop("SECRET_KEY")
+        result = subprocess.run(
+            [sys.executable, "-c", "from django.conf import settings; settings.SECRET_KEY"],
+            cwd=Path(__file__).resolve().parent.parent,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SECRET_KEY must be set", result.stderr)
+
+    def test_asgi_module_exposes_application(self):
+        module = importlib.import_module("mysite.asgi")
+
+        self.assertTrue(callable(module.application))

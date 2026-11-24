@@ -1,13 +1,18 @@
 import re
 import zipfile
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
+from functools import wraps
 
 import pandas as pd
+from django.conf import settings
 from django.contrib import messages
+from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.forms import DecimalField
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from openpyxl.utils.exceptions import InvalidFileException
 from xlrd.biffh import XLRDError
 
@@ -18,6 +23,17 @@ from .utils import get_work_center_for_material
 
 class ImportValidationError(ValueError):
     pass
+
+
+def upload_login_required(view_func):
+    """Gate destructive uploads when REQUIRE_UPLOAD_LOGIN is enabled."""
+    @wraps(view_func)
+    def wrapped(request, *args, **kwargs):
+        if settings.REQUIRE_UPLOAD_LOGIN and not request.user.is_authenticated:
+            return redirect_to_login(reverse("index"), reverse("admin:login"))
+        return view_func(request, *args, **kwargs)
+
+    return wrapped
 
 
 COLUMN_LABELS = {
@@ -322,12 +338,13 @@ def _replace_data(request, form_class, model, record_builder, label):
     return redirect("index")
 
 
+@upload_login_required
 def upload_demand(request):
     form = DemandUploadForm(request.POST, request.FILES)
     if not form.is_valid():
-        messages.error(
-            request, f"Demand upload failed: {form.errors.as_text()}"
-        )
+        field_errors = form.errors.get("demand_center_file")
+        detail = field_errors[0] if field_errors else form.errors.as_text().strip()
+        messages.error(request, f"Demand upload failed: {detail}")
         return redirect("index")
 
     upload = form.cleaned_data["demand_center_file"]
@@ -349,6 +366,7 @@ def upload_demand(request):
     return redirect("index")
 
 
+@upload_login_required
 def upload_inventory(request):
     return _replace_data(
         request, InventoryUploadForm, Inventory, _inventory_records, "Inventory"
@@ -371,12 +389,17 @@ def index_view(request):
         }
         for record in demand_records
     ]
+    inventory_page = Paginator(
+        Inventory.objects.order_by("item_class", "item_number", "revision"), 100
+    ).get_page(request.GET.get("inventory_page"))
     return render(
         request,
         "excel_thing/index.html",
         {
             "demand_records": demand_records,
             "demand_data": demand_data,
-            "inventory_items": Inventory.objects.all()[:100],
+            "inventory_items": inventory_page.object_list,
+            "inventory_page": inventory_page,
+            "require_upload_login": settings.REQUIRE_UPLOAD_LOGIN,
         },
     )

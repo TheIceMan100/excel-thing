@@ -16,9 +16,14 @@
         <h1>even Better Excel thing</h1>
         <p class="subtitle">edna is stressing me out</p>
       </div>
-      <div class="load-status" aria-live="polite">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span id="statusText">Import your workbooks</span>
+      <div class="header-actions">
+        <div class="load-status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusText">Import your workbooks</span>
+        </div>
+        {% if require_upload_login and not user.is_authenticated %}
+          <a class="login-link" href="{% url 'admin:login' %}?next={{ request.path|urlencode }}">Sign in to upload</a>
+        {% endif %}
       </div>
     </header>
 
@@ -27,9 +32,6 @@
         <div>
           <p class="section-label">Source</p>
           <h2 id="uploadTitle">Load workbooks</h2>
-        </div>
-        <div>
-          <button id="exportSqlBtn" class="primary-btn" type="button" disabled style="padding: 8px 16px; font-weight: 700; cursor: pointer;">Export Data to SQL</button>
         </div>
       </div>
 
@@ -63,9 +65,9 @@
               <span class="drop-icon" aria-hidden="true">INV</span>
               <span class="drop-title">Choose Inventory file</span>
               <span class="drop-detail">.xls and .xlsx files</span>
-              <span class="drop-action">Browse file</span>
+              <span class="drop-action" id="inventoryFileName" data-default-text="Browse file">Browse file</span>
             </label>
-            <input class="sr-only" id="inventoryFileInput" name="excel_file" type="file" accept=".xls,.xlsx" data-submit-on-change required>
+            <input class="sr-only" id="inventoryFileInput" name="excel_file" type="file" accept=".xls,.xlsx" data-display-filename="inventoryFileName" data-submit-on-change required>
           </form>
         </div>
       </div>
@@ -187,6 +189,18 @@
             </tbody>
           </table>
         </div>
+        <p class="inventory-count">{{ inventory_page.paginator.count }} inventory rows</p>
+        {% if inventory_page.paginator.num_pages > 1 %}
+          <nav class="pagination" aria-label="Inventory pages">
+            <span>Page {{ inventory_page.number }} of {{ inventory_page.paginator.num_pages }}</span>
+            {% if inventory_page.has_previous %}
+              <a href="?inventory_page={{ inventory_page.previous_page_number }}">Previous</a>
+            {% endif %}
+            {% if inventory_page.has_next %}
+              <a href="?inventory_page={{ inventory_page.next_page_number }}">Next</a>
+            {% endif %}
+          </nav>
+        {% endif %}
       </div>
 
       <div class="calendar-wrap" id="calendarWrap" hidden>
@@ -198,7 +212,7 @@
                 <th scope="col">Material Number</th>
                 <th scope="col">Description</th>
                 <th scope="col">Unit</th>
-                <th scope="col" class="quantity-header">Total Quantity</th>
+                <th scope="col" class="quantity-header">Net Demand</th>
                 <th scope="col" class="quantity-header">OnHand</th>
                 <th scope="col" class="quantity-header">Difference</th>
                 <th scope="col">Date Range</th>
@@ -217,7 +231,7 @@
               <tr id="groupedHead">
                 <th scope="col">Work Center</th>
                 <th scope="col">Materials</th>
-                <th scope="col">Total Quantity</th>
+                <th scope="col">Quantity Sum</th>
                 <th scope="col">Records</th>
                 <th scope="col">Days Active</th>
                 <th scope="col">Date Range</th>

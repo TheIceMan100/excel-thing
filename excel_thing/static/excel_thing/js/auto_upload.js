@@ -269,7 +269,7 @@ if (demandDataElement) {
       ]);
     });
     calendarSummary.textContent =
-      `${sorted.length} materials; Total Quantity is net Open Orders and Actual Requirements, ` +
+      `${sorted.length} materials; Net Demand is Open Orders and Actual Requirements, ` +
       "OnHand is the latest stock quantity on or before the range start (or the earliest in-range stock quantity if none exists), " +
       "and Difference is projected availability.";
     resultsCount.textContent = `${sorted.length} materials`;
@@ -346,7 +346,7 @@ if (demandDataElement) {
     );
     groupedSummary.textContent =
       `${groupedRows.length} work centers, ${materialCount} materials, ` +
-      `${filteredRecords.length} records`;
+      `${filteredRecords.length} records; Quantity Sum includes all selected record types, including On-Hand Stock.`;
     resultsCount.textContent = `${groupedRows.length} work centers`;
   };
 
