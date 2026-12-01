@@ -20,6 +20,7 @@ from django.urls import reverse
 from openpyxl import Workbook
 
 from .models import DemandRecord, Inventory, LegacyInventory
+from .utils import build_wip_prefix_index, wips_for_fg
 from .views import index_view
 
 
@@ -142,6 +143,7 @@ class ExcelImportTests(TestCase):
                 "work_center",
                 "calendar_day",
                 "quantity",
+                "wip",
             },
         )
 
@@ -172,6 +174,15 @@ class ExcelImportTests(TestCase):
         self.assertNotIn("Export Data to SQL", content)
         self.assertIn("Net Demand", content)
         self.assertIn("Quantity Sum", content)
+        self.assertIn("Finished Good &rarr; WIP lookup", content)
+        self.assertIn('id="wipLookupInput"', content)
+        self.assertIn('id="wipLookupButton"', content)
+        self.assertIn("<th scope=\"col\">WIP</th>", content)
+        material_pos = content.index("<th scope=\"col\">Material Number</th>")
+        wip_pos = content.index("<th scope=\"col\">WIP</th>", material_pos)
+        next_header_pos = content.index("<th scope=\"col\">Description</th>", wip_pos)
+        self.assertLess(material_pos, wip_pos)
+        self.assertLess(wip_pos, next_header_pos)
 
     def test_hidden_elements_are_forced_hidden_by_css(self):
         css_path = (
@@ -516,6 +527,155 @@ class ExcelImportTests(TestCase):
         messages = list(response.wsgi_request._messages)
         self.assertEqual(len(messages), 1)
         self.assertNotIn("* demand_center_file", str(messages[0]))
+
+
+class WipLookupTests(TestCase):
+    def _inventory(self, item_number, item_class="WP", revision=""):
+        return Inventory.objects.create(
+            item_class=item_class,
+            item_number=item_number,
+            revision=revision,
+            description="",
+            standard_cost="1.00",
+            on_hand="0.00",
+            non_conform="0.00",
+        )
+
+    def test_wip_prefix_match_includes_suffix_and_prefix_expansion(self):
+        index = build_wip_prefix_index(
+            [
+                "W06369",
+                "W06369D01",
+                "W63699D01",
+                "W10664",
+                "W1066485001",
+                "W01528",
+                "W07226",
+                "W07226A",
+                "W07226C",
+                "W07226CB",
+                "W05414D01",
+                "W54174C01",
+            ]
+        )
+
+        self.assertEqual(
+            wips_for_fg("06369", index), ["W06369", "W06369D01", "W63699D01"]
+        )
+        self.assertEqual(
+            wips_for_fg("10664", index), ["W10664", "W1066485001"]
+        )
+        self.assertEqual(wips_for_fg("1528", index), ["W01528"])
+        self.assertEqual(
+            wips_for_fg("07226", index),
+            ["W07226", "W07226A", "W07226C", "W07226CB"],
+        )
+        self.assertEqual(
+            wips_for_fg("541", index), ["W05414D01", "W54174C01"]
+        )
+        self.assertEqual(wips_for_fg("000541", index), ["W05414D01", "W54174C01"])
+        self.assertEqual(wips_for_fg("non-numeric", index), [])
+        self.assertEqual(wips_for_fg("999999", index), [])
+
+    def test_wip_prefix_match_deduplicates_inventory_rows(self):
+        self._inventory("W06369", revision="A")
+        self._inventory("W06369", revision="B")
+        self._inventory("W06369D01")
+        index = build_wip_prefix_index(
+            Inventory.objects.filter(item_number__startswith="W").values_list(
+                "item_number", flat=True
+            )
+        )
+        self.assertEqual(wips_for_fg("06369", index), ["W06369", "W06369D01"])
+
+    @patch("excel_thing.views.render")
+    def test_demand_data_includes_wip_matches(self, render_mock):
+        self._inventory("W06369")
+        self._inventory("W06369D01")
+        self._inventory("W63699D01")
+        DemandRecord.objects.create(
+            material="06369",
+            description="PAD - ASSY, SEAT, 76 IN",
+            unit="Piece",
+            record_type="On-Hand Stock",
+            work_center="Unknown",
+            calendar_day=date(2026, 2, 3),
+            quantity=1,
+        )
+
+        index_view(RequestFactory().get(reverse("index")))
+
+        demand_data = render_mock.call_args.args[2]["demand_data"]
+        self.assertEqual(
+            demand_data[0]["wip"], ["W06369", "W06369D01", "W63699D01"]
+        )
+
+    def test_wip_lookup_endpoint_returns_batch_results(self):
+        self._inventory("W06369")
+        self._inventory("W06369D01")
+        self._inventory("W63699D01")
+        self._inventory("W10664")
+        self._inventory("W1066485001")
+
+        response = self.client.get(
+            reverse("wip_lookup"), {"fg": "06369, 10664\n06369 999999"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "results": [
+                    {"fg": "06369", "wips": ["W06369", "W06369D01", "W63699D01"]},
+                    {"fg": "10664", "wips": ["W10664", "W1066485001"]},
+                    {"fg": "999999", "wips": []},
+                ],
+                "inventory_loaded": True,
+            },
+        )
+
+    def test_real_workbooks_provide_expected_wip_matches(self):
+        self.client.post(
+            reverse("upload_inventory"),
+            {"excel_file": sample_workbook_upload("InventoryLevel.xlsx", "excel_file")},
+        )
+        self.client.post(
+            reverse("upload_demand"),
+            {
+                "demand_center_file": sample_workbook_upload(
+                    "ZSS_ANALYSIS_PATTERN - 2026-09-18T071333.127.xls.xlsx",
+                    "demand_center_file",
+                )
+            },
+        )
+
+        response = self.client.get(
+            reverse("wip_lookup"),
+            {"fg": "06369,10664,1528,07226,000541"},
+        )
+        self.assertEqual(response.status_code, 200)
+        by_fg = {item["fg"]: item["wips"] for item in response.json()["results"]}
+        self.assertEqual(by_fg["06369"], ["W06369", "W06369D01", "W63699D01"])
+        self.assertIn("W10664", by_fg["10664"])
+        self.assertIn("W1066485001", by_fg["10664"])
+        self.assertEqual(by_fg["1528"], ["W01528"])
+        self.assertEqual(
+            by_fg["07226"], ["W07226", "W07226A", "W07226C", "W07226CB"]
+        )
+        self.assertEqual(
+            by_fg["000541"],
+            [
+                "W05414D01",
+                "W05415D01",
+                "W05416D01",
+                "W05417D01",
+                "W05418D01",
+                "W54174C01",
+                "W54175C01",
+                "W54176C01",
+                "W54177C01",
+            ],
+        )
 
 
 class ClearImportedDataCommandTests(TestCase):

@@ -11,6 +11,7 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.forms import DecimalField
+from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from openpyxl.utils.exceptions import InvalidFileException
@@ -18,7 +19,7 @@ from xlrd.biffh import XLRDError
 
 from .forms import DemandUploadForm, InventoryUploadForm
 from .models import DemandRecord, Inventory
-from .utils import get_work_center_for_material
+from .utils import build_wip_prefix_index, get_work_center_for_material, wips_for_fg
 
 
 class ImportValidationError(ValueError):
@@ -373,10 +374,18 @@ def upload_inventory(request):
     )
 
 
+def _wip_index():
+    wip_items = Inventory.objects.filter(item_number__startswith="W").values_list(
+        "item_number", flat=True
+    )
+    return build_wip_prefix_index(wip_items)
+
+
 def index_view(request):
     demand_records = list(
         DemandRecord.objects.order_by("calendar_day", "material", "record_type")
     )
+    wip_index = _wip_index()
     demand_data = [
         {
             "material": record.material,
@@ -386,6 +395,7 @@ def index_view(request):
             "work_center": record.work_center or "Unknown",
             "calendar_day": record.calendar_day,
             "quantity": record.quantity,
+            "wip": wips_for_fg(record.material, wip_index),
         }
         for record in demand_records
     ]
@@ -400,6 +410,31 @@ def index_view(request):
             "demand_data": demand_data,
             "inventory_items": inventory_page.object_list,
             "inventory_page": inventory_page,
+            "inventory_loaded": Inventory.objects.exists(),
             "require_upload_login": settings.REQUIRE_UPLOAD_LOGIN,
         },
+    )
+
+
+def wip_lookup_view(request):
+    raw = request.GET.get("fg", "")
+    seen = set()
+    fgs = []
+    for part in re.split(r"[\s,;]+", raw):
+        fg = part.strip()
+        if not fg:
+            continue
+        key = fg.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        fgs.append(fg)
+
+    wip_index = _wip_index()
+    results = [{"fg": fg, "wips": wips_for_fg(fg, wip_index)} for fg in fgs]
+    return JsonResponse(
+        {
+            "results": results,
+            "inventory_loaded": Inventory.objects.exists(),
+        }
     )

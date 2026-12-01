@@ -24,6 +24,17 @@ records. Imported inventory and demand records are stored in the configured
 database (`DATABASE_URL` when available). Uploads replace all rows of the
 corresponding model, so they are protected by a login in production.
 
+## Finished Good to WIP lookup
+
+The dashboard can resolve a Finished Good (FG) material number to associated
+Work-In-Process (WIP) parts from the imported Inventory Level workbook. A WIP
+is matched when its item number starts with `W` and its numeric prefix starts
+with the FG number (leading zeros are ignored), so prefix variants such as
+`06369 -> W06369, W06369D01, W63699D01` are included. WIPs are shown in a
+dedicated FG-to-WIP lookup panel and in the WIP column immediately to the right
+of Material Number in the demand and calendar views. When no matching WIP
+exists in the imported inventory, the UI displays `No WIP found`.
+
 Set `REQUIRE_UPLOAD_LOGIN=false` only on a trusted/private deployment where
 unauthenticated uploads are acceptable. In local development (`DEBUG` on) the
 gate is disabled by default. Log in through `/admin/` to upload in production.

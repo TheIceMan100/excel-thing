@@ -47,11 +47,16 @@ if (demandDataElement) {
     value.toLocaleString(undefined, {
       maximumFractionDigits: 3,
     });
+  const wipText = (record) =>
+    Array.isArray(record.wip) && record.wip.length ? record.wip.join(", ") : "No WIP found";
   const appendRow = (body, values) => {
     const row = document.createElement("tr");
     values.forEach((value) => {
       const cell = document.createElement("td");
       cell.textContent = value == null ? "" : String(value);
+      if (cell.textContent === "No WIP found") {
+        cell.classList.add("no-wip");
+      }
       row.appendChild(cell);
     });
     body.appendChild(row);
@@ -191,6 +196,7 @@ if (demandDataElement) {
     filteredRecords.forEach((record) => {
       appendRow(resultsBody, [
         record.material,
+        wipText(record),
         record.description,
         record.unit,
         record.record_type,
@@ -250,6 +256,7 @@ if (demandDataElement) {
         description: representative.description,
         unit: representative.unit,
         work_center: representative.work_center,
+        wip: representative.wip,
         totalQuantity,
         onHand,
         difference: onHand + totalQuantity,
@@ -260,6 +267,7 @@ if (demandDataElement) {
     sorted.forEach((item) => {
       appendRow(calendarBody, [
         item.material,
+        wipText(item),
         item.description,
         item.unit,
         formatQuantity(item.totalQuantity),
@@ -392,4 +400,70 @@ if (demandDataElement) {
   if (records.length) {
     render();
   }
+}
+
+const wipLookupInput = document.getElementById("wipLookupInput");
+const wipLookupButton = document.getElementById("wipLookupButton");
+const wipLookupBody = document.getElementById("wipLookupBody");
+const wipLookupResults = document.getElementById("wipLookupResults");
+const wipLookupError = document.getElementById("wipLookupError");
+if (wipLookupInput && wipLookupButton && wipLookupBody && wipLookupResults) {
+  const runWipLookup = async () => {
+    const raw = wipLookupInput.value.trim();
+    wipLookupBody.replaceChildren();
+    wipLookupError.hidden = true;
+    wipLookupError.textContent = "";
+    if (!raw) {
+      wipLookupResults.hidden = true;
+      return;
+    }
+    if (!window.wipLookupUrl) {
+      wipLookupResults.hidden = true;
+      return;
+    }
+    wipLookupButton.disabled = true;
+    try {
+      const response = await fetch(
+        `${window.wipLookupUrl}?fg=${encodeURIComponent(raw)}`,
+        { headers: { Accept: "application/json" } }
+      );
+      if (!response.ok) {
+        throw new Error("lookup failed");
+      }
+      const data = await response.json();
+      const results = Array.isArray(data.results) ? data.results : [];
+      if (!results.length) {
+        wipLookupResults.hidden = true;
+        return;
+      }
+      results.forEach((result) => {
+        const row = document.createElement("tr");
+        const fgCell = document.createElement("td");
+        fgCell.textContent = result.fg || "";
+        const wipCell = document.createElement("td");
+        const wips = Array.isArray(result.wips) ? result.wips : [];
+        wipCell.textContent = wips.length ? wips.join(", ") : "No WIP found";
+        if (!wips.length) {
+          wipCell.classList.add("no-wip");
+        }
+        row.append(fgCell, wipCell);
+        wipLookupBody.appendChild(row);
+      });
+      wipLookupResults.hidden = false;
+    } catch (error) {
+      wipLookupResults.hidden = true;
+      wipLookupError.hidden = false;
+      wipLookupError.textContent = "Unable to look up WIP parts right now.";
+    } finally {
+      wipLookupButton.disabled = false;
+    }
+  };
+
+  wipLookupButton.addEventListener("click", runWipLookup);
+  wipLookupInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      runWipLookup();
+    }
+  });
 }

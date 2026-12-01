@@ -73,6 +73,36 @@
       </div>
     </section>
 
+    <section class="panel wip-lookup-panel" aria-labelledby="wipLookupTitle">
+      <div class="panel-heading">
+        <div>
+          <p class="section-label">Lookup</p>
+          <h2 id="wipLookupTitle">Finished Good &rarr; WIP lookup</h2>
+        </div>
+      </div>
+      <p class="wip-lookup-note">Enter one or more Finished Good part numbers (comma, space, or new line separated). WIPs are matched against the currently imported Inventory Level workbook.</p>
+      {% if not inventory_loaded %}
+        <p class="wip-lookup-note">No inventory workbook is loaded yet; lookups will return "No WIP found" until one is imported.</p>
+      {% endif %}
+      <div class="wip-lookup-controls">
+        <label class="sr-only" for="wipLookupInput">Finished Good part numbers</label>
+        <textarea id="wipLookupInput" rows="3" placeholder="e.g. 06369, 10664, 1528"></textarea>
+        <button class="view-btn is-active" id="wipLookupButton" type="button">Look up</button>
+      </div>
+      <p class="field-error" id="wipLookupError" hidden></p>
+      <div class="table-wrap wip-lookup-results" id="wipLookupResults" hidden>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Finished Good</th>
+              <th scope="col">WIP</th>
+            </tr>
+          </thead>
+          <tbody id="wipLookupBody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="panel controls-panel" aria-labelledby="controlsTitle">
       <div class="panel-heading">
         <div>
@@ -147,6 +177,7 @@
           <thead>
             <tr id="tableHead">
               <th scope="col">Material Number</th>
+              <th scope="col">WIP</th>
               <th scope="col">Description</th>
               <th scope="col">Unit</th>
               <th scope="col">Record Type</th>
@@ -210,6 +241,7 @@
             <thead>
               <tr>
                 <th scope="col">Material Number</th>
+                <th scope="col">WIP</th>
                 <th scope="col">Description</th>
                 <th scope="col">Unit</th>
                 <th scope="col" class="quantity-header">Net Demand</th>
@@ -245,5 +277,8 @@
     </section>
   </main>
   {{ demand_data|json_script:"demand-data" }}
+  <script>
+    window.wipLookupUrl = "{% url 'wip_lookup' %}";
+  </script>
 </body>
 </html>

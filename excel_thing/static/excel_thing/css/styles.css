@@ -229,6 +229,49 @@ body {
     color: #b42318;
 }
 
+/* WIP Lookup */
+.wip-lookup-note {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-bottom: 0.75rem;
+}
+
+.wip-lookup-controls {
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-start;
+    margin-bottom: 0.75rem;
+}
+
+.wip-lookup-controls textarea {
+    flex: 1;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-size: 0.9rem;
+    font-family: inherit;
+    resize: vertical;
+}
+
+.wip-lookup-controls button {
+    white-space: nowrap;
+}
+
+.wip-lookup-results {
+    margin-top: 0.5rem;
+}
+
+.no-wip {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.field-error {
+    font-size: 0.85rem;
+    color: #b42318;
+    margin-bottom: 0.5rem;
+}
+
 /* Controls Grid */
 .controls-grid {
     display: grid;
