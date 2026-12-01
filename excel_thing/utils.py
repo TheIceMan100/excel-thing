@@ -20,46 +20,47 @@ def get_work_center_for_material(material_number):
     return MATERIAL_TO_WORK_CENTER.get(material_number, "Unknown")
 
 
-def normalize_fg_number(value):
+def normalize_part_key(value):
+    """Normalize a part number for FG-to-WIP association lookups."""
     if value is None:
         return None
-    text = str(value).strip()
-    if not re.fullmatch(r"\d+", text):
+    if isinstance(value, float) and value.is_integer():
+        text = str(int(value))
+    else:
+        text = str(value).strip()
+    if not text:
         return None
-    return re.sub(r"^0+", "", text) or "0"
+    if re.fullmatch(r"\d+", text):
+        return re.sub(r"^0+", "", text) or "0"
+    return text.upper()
 
 
-def wip_numeric_prefix(item_number):
-    text = str(item_number).strip()
-    if not text.upper().startswith("W"):
-        return None
-    match = re.match(r"^W(\d+)", text)
-    if not match:
-        return None
-    return re.sub(r"^0+", "", match.group(1)) or "0"
-
-
-def build_wip_prefix_index(item_numbers):
+def build_wip_association_index(pairs):
+    """Build an FG-keyed lookup index from explicit (FG, WIP) pairs."""
     index = {}
-    for item_number in item_numbers:
-        prefix = wip_numeric_prefix(item_number)
-        if prefix is None:
+    for fg, wip in pairs:
+        key = normalize_part_key(fg)
+        item = "" if wip is None else str(wip).strip()
+        if key is None or not item:
             continue
-        item = str(item_number).strip()
-        # Index by every non-empty prefix of the numeric base (e.g. W1066485001 indexes under 1..1066485001)
-        for i in range(1, len(prefix) + 1):
-            key = prefix[:i]
-            if key not in index:
-                index[key] = []
-            if item not in index[key]:
-                index[key].append(item)
-    for key in index:
-        index[key].sort()
+        bucket = index.setdefault(key, [])
+        if item not in bucket:
+            bucket.append(item)
+    for bucket in index.values():
+        bucket.sort()
     return index
 
 
 def wips_for_fg(fg, index):
-    key = normalize_fg_number(fg)
+    key = normalize_part_key(fg)
     if key is None:
         return []
     return list(index.get(key, []))
+
+
+def normalize_wip_key(value):
+    """Normalize a WIP item number for requirement and inventory joins."""
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    return text or None

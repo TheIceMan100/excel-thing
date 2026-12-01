@@ -32,3 +32,25 @@ class DemandRecord(models.Model):
 
     def __str__(self):
         return f"{self.material} - {self.calendar_day} ({self.quantity})"
+
+
+class WipAssociation(models.Model):
+    fg = models.CharField(max_length=50, db_index=True)
+    wip = models.CharField(max_length=50, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("fg", "wip"), name="unique_fg_wip_pair")
+        ]
+
+    def __str__(self):
+        return f"{self.fg} -> {self.wip}"
+
+
+class WipRequirement(models.Model):
+    wip = models.CharField(max_length=50, unique=True)
+    required_quantity = models.DecimalField(max_digits=13, decimal_places=3)
+    work_center = models.CharField(max_length=50, blank=True, db_index=True)
+
+    def __str__(self):
+        return f"{self.wip} (Required: {self.required_quantity})"

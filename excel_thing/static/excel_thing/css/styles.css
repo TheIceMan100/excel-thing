@@ -266,6 +266,21 @@ body {
     font-style: italic;
 }
 
+.status-good {
+    color: #166534;
+    font-weight: 700;
+}
+
+.status-make-more {
+    color: #b42318;
+    font-weight: 700;
+}
+
+.status-unknown {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
 .field-error {
     font-size: 0.85rem;
     color: #b42318;

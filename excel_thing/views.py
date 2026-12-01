@@ -1,6 +1,6 @@
 import re
 import zipfile
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 from functools import wraps
 
 import pandas as pd
@@ -18,8 +18,13 @@ from openpyxl.utils.exceptions import InvalidFileException
 from xlrd.biffh import XLRDError
 
 from .forms import DemandUploadForm, InventoryUploadForm
-from .models import DemandRecord, Inventory
-from .utils import build_wip_prefix_index, get_work_center_for_material, wips_for_fg
+from .models import DemandRecord, Inventory, WipAssociation, WipRequirement
+from .utils import (
+    build_wip_association_index,
+    get_work_center_for_material,
+    normalize_wip_key,
+    wips_for_fg,
+)
 
 
 class ImportValidationError(ValueError):
@@ -41,7 +46,10 @@ COLUMN_LABELS = {
     "material": "Material",
     "calendarday": "CalendarDay",
     "quantity": "Quantity",
+    "cl": "CL",
+    "fg": "FG",
     "class": "Class",
+    "workcenter": "Work Center",
     "itemnumber": "Item Number",
     "rev": "Rev",
     "description": "Description",
@@ -54,6 +62,8 @@ HEADER_ALIASES = {"revision": "rev"}
 
 def _read_workbook(upload, **read_options):
     try:
+        if hasattr(upload, "seek"):
+            upload.seek(0)
         return pd.read_excel(upload, **read_options)
     except (
         ImportError,
@@ -84,6 +94,59 @@ def _normalized_columns(dataframe, required_columns):
         names = ", ".join(COLUMN_LABELS.get(column, column) for column in missing)
         raise ImportValidationError(f"Required column(s) missing: {names}.")
     return columns
+
+
+def _normalized_header(value):
+    return re.sub(r"[^a-z0-9]", "", str(value).casefold())
+
+
+def _detect_import_format(upload):
+    """Return (format, sheet_name, header_row) for a supported demand workbook."""
+    workbook = None
+    try:
+        if hasattr(upload, "seek"):
+            upload.seek(0)
+        workbook = pd.ExcelFile(upload)
+        for sheet_name in workbook.sheet_names:
+            preview = pd.read_excel(
+                workbook,
+                sheet_name=sheet_name,
+                header=None,
+                nrows=8,
+                dtype=object,
+            )
+            for header_row, row in preview.iterrows():
+                headers = [_normalized_header(value) for value in row.iloc[:4]]
+                if headers[:3] == ["cl", "fg", "itemnumber"]:
+                    return "items_demand", sheet_name, int(header_row)
+                if (
+                    len(headers) == 4
+                    and headers[0] == "material"
+                    and headers[2] == "unitofmeasure"
+                    and headers[3] == "calendarday"
+                ):
+                    return "zss", sheet_name, int(header_row)
+    except (
+        ImportError,
+        InvalidFileException,
+        OSError,
+        ValueError,
+        XLRDError,
+        zipfile.BadZipFile,
+    ) as exc:
+        raise ImportValidationError(
+            "The file could not be read as an Excel workbook."
+        ) from exc
+    finally:
+        if workbook is not None:
+            workbook.close()
+        if hasattr(upload, "seek"):
+            upload.seek(0)
+
+    raise ImportValidationError(
+        "Unrecognized demand workbook format. Upload an Items Demand per Work "
+        "Center workbook or a legacy ZSS workbook."
+    )
 
 
 def _is_blank(value):
@@ -136,8 +199,10 @@ def _date_value(value, row_number):
     return parsed.date()
 
 
-def _demand_records(upload):
-    dataframe = _read_workbook(upload, header=2, dtype=object)
+def _demand_records(upload, sheet_name=0, header_row=2):
+    dataframe = _read_workbook(
+        upload, sheet_name=sheet_name, header=header_row, dtype=object
+    )
     if len(dataframe.columns) < 5:
         raise ImportValidationError(
             "The demand workbook must include material details and dated quantity columns."
@@ -163,7 +228,7 @@ def _demand_records(upload):
         if normalized == "overallresult":
             continue
         try:
-            calendar_day = _date_value(column, 3)
+            calendar_day = _date_value(column, header_row + 1)
         except ImportValidationError as exc:
             raise ImportValidationError(
                 "The demand workbook must use dates for quantity column headers "
@@ -182,7 +247,9 @@ def _demand_records(upload):
         "open orders": "Open Orders",
     }
     records = []
-    for row_number, (_, row) in enumerate(dataframe.iterrows(), start=4):
+    for row_number, (_, row) in enumerate(
+        dataframe.iterrows(), start=header_row + 2
+    ):
         if all(_is_blank(value) for value in row.iloc[:4]) and all(
             _is_blank(row.iloc[column_index]) for column_index, _ in date_columns
         ):
@@ -236,6 +303,149 @@ def _demand_records(upload):
             "The demand workbook must contain at least one dated quantity."
         )
     return records
+
+
+def _items_demand_records(upload, sheet_name, header_row):
+    """Import Items Demand data; WIP rows become requirements, not items."""
+    required_columns = ("cl", "fg", "itemnumber", "onhand", "workcenter")
+    dataframe = _read_workbook(
+        upload, sheet_name=sheet_name, header=header_row, dtype=object
+    )
+    columns = _normalized_columns(dataframe, required_columns)
+    required_actual_columns = {columns[name] for name in required_columns}
+
+    date_columns = []
+    for column in dataframe.columns:
+        if column in required_actual_columns:
+            continue
+        try:
+            calendar_day = _date_value(column, header_row + 1)
+        except ImportValidationError:
+            continue
+        date_columns.append((column, calendar_day))
+    date_columns.sort(key=lambda pair: pair[1])
+
+    if not date_columns:
+        raise ImportValidationError(
+            "The demand workbook must contain at least one dated quantity column."
+        )
+
+    records = []
+    association_pairs = set()
+    wip_requirements = {}
+    on_hand_items = set()
+    for row_number, (_, row) in enumerate(
+        dataframe.iterrows(), start=header_row + 2
+    ):
+        item_number = _text_value(
+            row[columns["itemnumber"]], "Item Number", row_number, 50
+        )
+        if not item_number:
+            continue
+
+        item_class = _text_value(row[columns["cl"]], "CL", row_number, 50)
+        work_center = _text_value(
+            row[columns["workcenter"]], "Work Center", row_number, 50
+        )
+        if not work_center:
+            work_center = get_work_center_for_material(item_number)
+
+        is_wip_row = (
+            item_class.casefold() == "wp" or item_number.upper().startswith("W")
+        )
+        if is_wip_row:
+            wip_key = normalize_wip_key(item_number)
+            if wip_key:
+                requirement = wip_requirements.setdefault(
+                    wip_key,
+                    {
+                        "wip": wip_key,
+                        "required_quantity": Decimal("0"),
+                        "work_center": work_center,
+                    },
+                )
+                if not requirement["work_center"] and work_center:
+                    requirement["work_center"] = work_center
+                for column, _ in date_columns:
+                    quantity = row[column]
+                    if _is_blank(quantity):
+                        continue
+                    requirement["required_quantity"] += _decimal_value(
+                        quantity,
+                        "Quantity",
+                        row_number,
+                        max_digits=13,
+                        decimal_places=3,
+                    )
+
+            if not _is_blank(row[columns["fg"]]):
+                for fg in re.split(r"[\r\n]+", str(row[columns["fg"]])):
+                    fg = _text_value(fg, "FG", row_number, 50)
+                    if fg and wip_key:
+                        association_pairs.add((fg, wip_key))
+            continue
+
+        for column, calendar_day in date_columns:
+            quantity = row[column]
+            if _is_blank(quantity):
+                continue
+            records.append(
+                DemandRecord(
+                    material=item_number,
+                    description="",
+                    unit="",
+                    record_type="Actual Requirements",
+                    work_center=work_center,
+                    calendar_day=calendar_day,
+                    quantity=_decimal_value(
+                        quantity,
+                        "Quantity",
+                        row_number,
+                        max_digits=13,
+                        decimal_places=3,
+                    ),
+                )
+            )
+
+        on_hand = row[columns["onhand"]]
+        if not _is_blank(on_hand) and item_number not in on_hand_items:
+            on_hand_items.add(item_number)
+            records.append(
+                DemandRecord(
+                    material=item_number,
+                    description="",
+                    unit="",
+                    record_type="On-Hand Stock",
+                    work_center=work_center,
+                    calendar_day=date_columns[0][1],
+                    quantity=_decimal_value(
+                        on_hand,
+                        "On Hand",
+                        row_number,
+                        max_digits=13,
+                        decimal_places=3,
+                    ),
+                )
+            )
+
+    if not records and not wip_requirements:
+        raise ImportValidationError(
+            "The demand workbook must contain at least one dated quantity "
+            "or on-hand value."
+        )
+
+    associations = [
+        WipAssociation(fg=fg, wip=wip) for fg, wip in sorted(association_pairs)
+    ]
+    requirements = [
+        WipRequirement(
+            wip=data["wip"],
+            required_quantity=data["required_quantity"],
+            work_center=data["work_center"],
+        )
+        for _, data in sorted(wip_requirements.items())
+    ]
+    return records, associations, requirements
 
 
 def _inventory_records(upload):
@@ -350,19 +560,35 @@ def upload_demand(request):
 
     upload = form.cleaned_data["demand_center_file"]
     try:
-        records = _demand_records(upload)
+        import_format, sheet_name, header_row = _detect_import_format(upload)
+        if import_format == "items_demand":
+            records, associations, requirements = _items_demand_records(
+                upload, sheet_name, header_row
+            )
+        else:
+            records = _demand_records(upload, sheet_name, header_row)
+            associations = []
+            requirements = []
     except ImportValidationError as exc:
         messages.error(request, f"Demand upload failed: {exc}")
         return redirect("index")
 
     with transaction.atomic():
         DemandRecord.objects.all().delete()
+        WipAssociation.objects.all().delete()
+        WipRequirement.objects.all().delete()
         DemandRecord.objects.bulk_create(records, batch_size=1000)
+        WipAssociation.objects.bulk_create(associations, batch_size=1000)
+        WipRequirement.objects.bulk_create(requirements, batch_size=1000)
 
     row_word = "row" if len(records) == 1 else "rows"
+    association_word = "association" if len(associations) == 1 else "associations"
+    requirement_word = "requirement" if len(requirements) == 1 else "requirements"
     messages.success(
         request,
-        f"Demand data replaced with {len(records)} {row_word} from {upload.name}.",
+        f"Demand data replaced with {len(records)} {row_word}, "
+        f"{len(associations)} FG-to-WIP {association_word}, and "
+        f"{len(requirements)} WIP {requirement_word} from {upload.name}.",
     )
     return redirect("index")
 
@@ -375,10 +601,8 @@ def upload_inventory(request):
 
 
 def _wip_index():
-    wip_items = Inventory.objects.filter(item_number__startswith="W").values_list(
-        "item_number", flat=True
-    )
-    return build_wip_prefix_index(wip_items)
+    associations = WipAssociation.objects.values_list("fg", "wip")
+    return build_wip_association_index(associations)
 
 
 def index_view(request):
@@ -411,9 +635,68 @@ def index_view(request):
             "inventory_items": inventory_page.object_list,
             "inventory_page": inventory_page,
             "inventory_loaded": Inventory.objects.exists(),
+            "associations_loaded": WipAssociation.objects.exists(),
+            "requirements_loaded": WipRequirement.objects.exists(),
             "require_upload_login": settings.REQUIRE_UPLOAD_LOGIN,
         },
     )
+
+
+def _wip_requirement_index():
+    index = {}
+    for wip, quantity in WipRequirement.objects.values_list(
+        "wip", "required_quantity"
+    ):
+        key = normalize_wip_key(wip)
+        if key:
+            index[key] = quantity
+    return index
+
+
+def _inventory_on_hand_index():
+    """Return the most recent workbook row for each inventory item number."""
+    latest = {}
+    for item_number, on_hand in Inventory.objects.order_by("pk").values_list(
+        "item_number", "on_hand"
+    ):
+        key = normalize_wip_key(item_number)
+        if not key:
+            continue
+        latest[key] = on_hand or Decimal("0")
+    return latest
+
+
+def _wip_detail(
+    wip,
+    requirement_index,
+    inventory_index,
+    inventory_loaded,
+    requirements_loaded,
+):
+    key = normalize_wip_key(wip)
+    required = requirement_index.get(key)
+    on_hand = inventory_index.get(key) if inventory_loaded else None
+    shortfall = None
+
+    if not requirements_loaded or required is None:
+        status = "No requirement data"
+    elif not inventory_loaded:
+        status = "Inventory not loaded"
+    else:
+        on_hand = on_hand or Decimal("0")
+        if on_hand >= required:
+            status = "Good"
+        else:
+            status = "Make more"
+            shortfall = required - on_hand
+
+    return {
+        "wip": wip,
+        "requirement": str(required) if required is not None else None,
+        "on_hand": str(on_hand) if inventory_loaded and on_hand is not None else None,
+        "status": status,
+        "shortfall": str(shortfall) if shortfall is not None else None,
+    }
 
 
 def wip_lookup_view(request):
@@ -431,10 +714,30 @@ def wip_lookup_view(request):
         fgs.append(fg)
 
     wip_index = _wip_index()
-    results = [{"fg": fg, "wips": wips_for_fg(fg, wip_index)} for fg in fgs]
+    requirement_index = _wip_requirement_index()
+    inventory_loaded = Inventory.objects.exists()
+    inventory_index = _inventory_on_hand_index() if inventory_loaded else {}
+    requirements_loaded = WipRequirement.objects.exists()
+
+    results = []
+    for fg in fgs:
+        details = [
+            _wip_detail(
+                wip,
+                requirement_index,
+                inventory_index,
+                inventory_loaded,
+                requirements_loaded,
+            )
+            for wip in wips_for_fg(fg, wip_index)
+        ]
+        results.append({"fg": fg, "wips": details})
+
     return JsonResponse(
         {
             "results": results,
-            "inventory_loaded": Inventory.objects.exists(),
+            "associations_loaded": WipAssociation.objects.exists(),
+            "requirements_loaded": requirements_loaded,
+            "inventory_loaded": inventory_loaded,
         }
     )

@@ -45,13 +45,13 @@
       
       <div class="uploads-grid">
         <div>
-          <p style="font-size: 0.8rem; font-weight: 800; margin-bottom: 6px; color: #344054;">Demand by Work Center</p>
+          <p style="font-size: 0.8rem; font-weight: 800; margin-bottom: 6px; color: #344054;">Items Demand per Work Center</p>
           <form action="{% url 'upload_demand' %}" method="post" enctype="multipart/form-data">
             {% csrf_token %}
             <label class="drop-zone" for="demandCenterFileInput">
               <span class="drop-icon" aria-hidden="true">DEM</span>
-              <span class="drop-title">Choose Demand by Work Center file</span>
-              <span class="drop-detail">.xls and .xlsx files</span>
+              <span class="drop-title">Choose Items Demand per Work Center file</span>
+              <span class="drop-detail">.xls and .xlsx files; legacy demand workbooks are also accepted</span>
               <span class="drop-action" id="demandCenterFileName" data-default-text="Browse file">Browse file</span>
             </label>
             <input class="sr-only" id="demandCenterFileInput" name="demand_center_file" type="file" accept=".xls,.xlsx" data-display-filename="demandCenterFileName" data-submit-on-change required>
@@ -80,13 +80,19 @@
           <h2 id="wipLookupTitle">Finished Good &rarr; WIP lookup</h2>
         </div>
       </div>
-      <p class="wip-lookup-note">Enter one or more Finished Good part numbers (comma, space, or new line separated). WIPs are matched against the currently imported Inventory Level workbook.</p>
+      <p class="wip-lookup-note">Enter one or more Finished Good part numbers (comma, space, or new line separated). Results show associated WIPs, the WIP requirement from the demand workbook, current inventory, and whether more WIP parts should be made.</p>
+      {% if not associations_loaded %}
+        <p class="wip-lookup-note">No FG-to-WIP associations are loaded yet; lookups will return "No WIP found" until a demand workbook with FG values is imported.</p>
+      {% endif %}
+      {% if not requirements_loaded %}
+        <p class="wip-lookup-note">No WIP requirements are loaded yet; upload an Items Demand per Work Center workbook to see required quantities.</p>
+      {% endif %}
       {% if not inventory_loaded %}
-        <p class="wip-lookup-note">No inventory workbook is loaded yet; lookups will return "No WIP found" until one is imported.</p>
+        <p class="wip-lookup-note">No inventory workbook is loaded yet; current inventory and make/good status are unavailable until one is imported.</p>
       {% endif %}
       <div class="wip-lookup-controls">
         <label class="sr-only" for="wipLookupInput">Finished Good part numbers</label>
-        <textarea id="wipLookupInput" rows="3" placeholder="e.g. 06369, 10664, 1528"></textarea>
+        <textarea id="wipLookupInput" rows="3" placeholder="e.g. 1038047001, 10380470011"></textarea>
         <button class="view-btn is-active" id="wipLookupButton" type="button">Look up</button>
       </div>
       <p class="field-error" id="wipLookupError" hidden></p>
@@ -96,6 +102,9 @@
             <tr>
               <th scope="col">Finished Good</th>
               <th scope="col">WIP</th>
+              <th scope="col">Requirement</th>
+              <th scope="col">On Hand</th>
+              <th scope="col">Status</th>
             </tr>
           </thead>
           <tbody id="wipLookupBody"></tbody>

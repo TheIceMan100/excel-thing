@@ -408,6 +408,16 @@ const wipLookupBody = document.getElementById("wipLookupBody");
 const wipLookupResults = document.getElementById("wipLookupResults");
 const wipLookupError = document.getElementById("wipLookupError");
 if (wipLookupInput && wipLookupButton && wipLookupBody && wipLookupResults) {
+  const formatLookupNumber = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    return Number.isFinite(number)
+      ? number.toLocaleString(undefined, { maximumFractionDigits: 3 })
+      : String(value);
+  };
+
   const runWipLookup = async () => {
     const raw = wipLookupInput.value.trim();
     wipLookupBody.replaceChildren();
@@ -437,17 +447,58 @@ if (wipLookupInput && wipLookupButton && wipLookupBody && wipLookupResults) {
         return;
       }
       results.forEach((result) => {
-        const row = document.createElement("tr");
-        const fgCell = document.createElement("td");
-        fgCell.textContent = result.fg || "";
-        const wipCell = document.createElement("td");
         const wips = Array.isArray(result.wips) ? result.wips : [];
-        wipCell.textContent = wips.length ? wips.join(", ") : "No WIP found";
         if (!wips.length) {
+          const row = document.createElement("tr");
+          const fgCell = document.createElement("td");
+          fgCell.textContent = result.fg || "";
+          const wipCell = document.createElement("td");
+          wipCell.textContent = "No WIP found";
           wipCell.classList.add("no-wip");
+          row.append(
+            fgCell,
+            wipCell,
+            ...["—", "—", "—"].map((text) => {
+              const cell = document.createElement("td");
+              cell.textContent = text;
+              return cell;
+            })
+          );
+          wipLookupBody.appendChild(row);
+          return;
         }
-        row.append(fgCell, wipCell);
-        wipLookupBody.appendChild(row);
+
+        wips.forEach((detail) => {
+          const row = document.createElement("tr");
+          const values = [
+            result.fg || "",
+            detail.wip || "",
+            formatLookupNumber(detail.requirement),
+            formatLookupNumber(detail.on_hand),
+          ];
+          values.forEach((value) => {
+            const cell = document.createElement("td");
+            cell.textContent = value;
+            row.appendChild(cell);
+          });
+
+          const statusCell = document.createElement("td");
+          if (detail.status === "Make more" && detail.shortfall) {
+            statusCell.textContent =
+              `Make more (${formatLookupNumber(detail.shortfall)} short)`;
+          } else {
+            statusCell.textContent = detail.status || "";
+          }
+          if (detail.status === "Good") {
+            statusCell.classList.add("status-good");
+          } else if (detail.status === "Make more") {
+            statusCell.classList.add("status-make-more");
+          } else {
+            statusCell.classList.add("status-unknown");
+          }
+          row.appendChild(statusCell);
+          wipLookupBody.appendChild(row);
+        });
       });
       wipLookupResults.hidden = false;
     } catch (error) {

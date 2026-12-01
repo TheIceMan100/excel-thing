@@ -19,8 +19,19 @@ from django.test import RequestFactory, SimpleTestCase, TestCase, override_setti
 from django.urls import reverse
 from openpyxl import Workbook
 
-from .models import DemandRecord, Inventory, LegacyInventory
-from .utils import build_wip_prefix_index, wips_for_fg
+from .models import (
+    DemandRecord,
+    Inventory,
+    LegacyInventory,
+    WipAssociation,
+    WipRequirement,
+)
+from .utils import (
+    build_wip_association_index,
+    normalize_part_key,
+    normalize_wip_key,
+    wips_for_fg,
+)
 from .views import index_view
 
 
@@ -72,6 +83,45 @@ def zss_upload(rows, filename="zss.xlsx"):
     )
 
 
+def work_center_upload(rows, filename="items-demand-per-work-center.xlsx"):
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "Demmand report info"
+    summary.append([])
+    summary.append([])
+    summary.append([])
+    summary.append(["CL", "Item Number", "2026-02-03", "On Hand", "Work Center"])
+
+    worksheet = workbook.create_sheet("Sheet1")
+    worksheet.append([])
+    worksheet.append([])
+    worksheet.append([])
+    worksheet.append(
+        [
+            "CL",
+            "FG",
+            "Item Number",
+            "2026-02-03",
+            "2026-02-04",
+            "On Hand",
+            "Work Center",
+            "Comments",
+        ]
+    )
+    for row in rows:
+        worksheet.append(row)
+
+    content = BytesIO()
+    workbook.save(content)
+    return SimpleUploadedFile(
+        filename,
+        content.getvalue(),
+        content_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+    )
+
+
 def sample_workbook_upload(filename, field_name):
     path = Path(__file__).resolve().parent.parent / filename
     return SimpleUploadedFile(
@@ -100,6 +150,10 @@ class ExcelImportTests(TestCase):
             on_hand=5,
             non_conform=0,
         )
+        self.association = WipAssociation.objects.create(fg="old-fg", wip="WOLD")
+        self.requirement = WipRequirement.objects.create(
+            wip="WOLD", required_quantity=10
+        )
 
     @patch("excel_thing.views.render")
     def test_dashboard_view_provides_current_data_for_display(self, render_mock):
@@ -110,6 +164,8 @@ class ExcelImportTests(TestCase):
         context = render_mock.call_args.args[2]
         self.assertEqual(list(context["demand_records"]), [self.demand])
         self.assertEqual(list(context["inventory_items"]), [self.inventory])
+        self.assertTrue(context["associations_loaded"])
+        self.assertTrue(context["requirements_loaded"])
 
     @patch("excel_thing.views.render")
     def test_dashboard_provides_all_demand_records_to_the_views(self, render_mock):
@@ -177,7 +233,12 @@ class ExcelImportTests(TestCase):
         self.assertIn("Finished Good &rarr; WIP lookup", content)
         self.assertIn('id="wipLookupInput"', content)
         self.assertIn('id="wipLookupButton"', content)
+        self.assertIn("Items Demand per Work Center", content)
+        self.assertIn("Results show associated WIPs, the WIP requirement", content)
         self.assertIn("<th scope=\"col\">WIP</th>", content)
+        self.assertIn("<th scope=\"col\">Requirement</th>", content)
+        self.assertIn("<th scope=\"col\">On Hand</th>", content)
+        self.assertIn("<th scope=\"col\">Status</th>", content)
         material_pos = content.index("<th scope=\"col\">Material Number</th>")
         wip_pos = content.index("<th scope=\"col\">WIP</th>", material_pos)
         next_header_pos = content.index("<th scope=\"col\">Description</th>", wip_pos)
@@ -192,7 +253,7 @@ class ExcelImportTests(TestCase):
         self.assertIn("[hidden]", css_path.read_text())
         self.assertIn("display: none !important", css_path.read_text())
 
-    def test_demand_upload_replaces_demand_only(self):
+    def test_zss_demand_upload_replaces_demand_and_clears_wip_data(self):
         demand_upload = zss_upload(
             [
                 [
@@ -223,6 +284,12 @@ class ExcelImportTests(TestCase):
             {"new-demand"},
         )
         self.assertTrue(Inventory.objects.filter(pk=self.inventory.pk).exists())
+        self.assertFalse(
+            WipAssociation.objects.filter(pk=self.association.pk).exists()
+        )
+        self.assertFalse(
+            WipRequirement.objects.filter(pk=self.requirement.pk).exists()
+        )
 
     def test_https_localhost_origin_can_submit_demand_upload(self):
         client = self.client_class(enforce_csrf_checks=True)
@@ -319,6 +386,12 @@ class ExcelImportTests(TestCase):
         )
         self.assertTrue(DemandRecord.objects.filter(pk=self.demand.pk).exists())
         self.assertTrue(Inventory.objects.filter(pk=self.inventory.pk).exists())
+        self.assertTrue(
+            WipAssociation.objects.filter(pk=self.association.pk).exists()
+        )
+        self.assertTrue(
+            WipRequirement.objects.filter(pk=self.requirement.pk).exists()
+        )
 
     def test_demand_import_includes_all_row_types_from_one_workbook(self):
         demand_upload = zss_upload(
@@ -438,7 +511,7 @@ class ExcelImportTests(TestCase):
             Decimal("1.362287"),
         )
 
-    def test_real_demand_workbook_imports(self):
+    def test_real_zss_demand_workbook_imports(self):
         upload = sample_workbook_upload(
             "ZSS_ANALYSIS_PATTERN - 2026-09-18T071333.127.xls.xlsx",
             "demand_center_file",
@@ -457,6 +530,132 @@ class ExcelImportTests(TestCase):
             {"On-Hand Stock", "Actual Requirements", "Open Orders"},
         )
         self.assertIn("A20", set(DemandRecord.objects.values_list("work_center", flat=True)))
+
+    def test_real_work_center_demand_workbook_imports(self):
+        upload = sample_workbook_upload(
+            "Items Demand per work center (1).xlsx",
+            "demand_center_file",
+        )
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertGreater(DemandRecord.objects.count(), 1000)
+        self.assertLess(DemandRecord.objects.count(), 30000)
+        self.assertFalse(
+            DemandRecord.objects.filter(material__startswith="W").exists()
+        )
+        self.assertTrue(DemandRecord.objects.filter(material="1038047001").exists())
+        self.assertEqual(
+            set(DemandRecord.objects.values_list("record_type", flat=True)),
+            {"Actual Requirements", "On-Hand Stock"},
+        )
+        self.assertIn(
+            "FAB", set(DemandRecord.objects.values_list("work_center", flat=True))
+        )
+        self.assertEqual(WipAssociation.objects.count(), 146)
+        self.assertEqual(
+            WipAssociation.objects.values("fg").distinct().count(), 111
+        )
+        self.assertEqual(
+            WipAssociation.objects.values("wip").distinct().count(), 68
+        )
+        self.assertEqual(WipRequirement.objects.count(), 5772)
+        self.assertEqual(
+            WipRequirement.objects.get(wip="W1026315001").required_quantity,
+            Decimal("2923"),
+        )
+
+        lookup = self.client.get(
+            reverse("wip_lookup"),
+            {
+                "fg": (
+                    "1065748001,24685301,1069098001,442B7601,"
+                    "894546209-6205,SPL34908D01,06369,1038047001,10380470011"
+                )
+            },
+        )
+        payload = lookup.json()
+        self.assertTrue(payload["associations_loaded"])
+        self.assertTrue(payload["requirements_loaded"])
+        self.assertTrue(payload["inventory_loaded"])
+        by_fg = {item["fg"]: item["wips"] for item in payload["results"]}
+        wip_names = lambda item: [detail["wip"] for detail in item]
+        self.assertEqual(wip_names(by_fg["1065748001"]), ["W1058479001"])
+        self.assertEqual(
+            wip_names(by_fg["24685301"]),
+            ["W24685601", "W24685701", "W24685702"],
+        )
+        self.assertEqual(
+            wip_names(by_fg["1069098001"]), ["W1044301001", "W237858001"]
+        )
+        self.assertEqual(wip_names(by_fg["442B7601"]), ["W442B7701"])
+        self.assertEqual(wip_names(by_fg["894546209-6205"]), ["W900746200"])
+        self.assertEqual(
+            wip_names(by_fg["SPL34908D01"]),
+            [
+                "W237852005",
+                "W237852005-22IFD",
+                "W237852006",
+                "W237852006-22IFD",
+                "W237853005-22IFD",
+                "W237853006-22IFD",
+            ],
+        )
+        self.assertEqual(wip_names(by_fg["06369"]), [])
+        self.assertEqual(
+            wip_names(by_fg["1038047001"]),
+            ["W1026314001", "W1026315001"],
+        )
+        self.assertEqual(
+            wip_names(by_fg["10380470011"]),
+            ["W1026314001", "W1026315001"],
+        )
+        detail = next(
+            item
+            for item in by_fg["1038047001"]
+            if item["wip"] == "W1026315001"
+        )
+        self.assertEqual(Decimal(detail["requirement"]), Decimal("2923"))
+        self.assertEqual(Decimal(detail["on_hand"]), Decimal("0"))
+        self.assertEqual(detail["status"], "Make more")
+        self.assertEqual(Decimal(detail["shortfall"]), Decimal("2923"))
+
+    def test_wip_lookup_uses_real_inventory_for_associated_wips(self):
+        demand_upload = sample_workbook_upload(
+            "Items Demand per work center (1).xlsx",
+            "demand_center_file",
+        )
+        inventory_upload = sample_workbook_upload(
+            "InventoryLevel.xlsx", "excel_file"
+        )
+
+        self.client.post(
+            reverse("upload_demand"), {"demand_center_file": demand_upload}
+        )
+        self.client.post(
+            reverse("upload_inventory"), {"excel_file": inventory_upload}
+        )
+
+        response = self.client.get(
+            reverse("wip_lookup"), {"fg": "1038047001,10380470011"}
+        )
+        payload = response.json()
+        by_fg = {item["fg"]: item["wips"] for item in payload["results"]}
+        for fg in ("1038047001", "10380470011"):
+            detail = next(
+                item
+                for item in by_fg[fg]
+                if item["wip"] == "W1026315001"
+            )
+            self.assertEqual(Decimal(detail["requirement"]), Decimal("2923"))
+            self.assertEqual(Decimal(detail["on_hand"]), Decimal("614"))
+            self.assertEqual(detail["status"], "Make more")
+            self.assertEqual(Decimal(detail["shortfall"]), Decimal("2309"))
 
     def test_inventory_table_paginates_large_imports(self):
         Inventory.objects.bulk_create(
@@ -530,75 +729,52 @@ class ExcelImportTests(TestCase):
 
 
 class WipLookupTests(TestCase):
-    def _inventory(self, item_number, item_class="WP", revision=""):
-        return Inventory.objects.create(
-            item_class=item_class,
-            item_number=item_number,
-            revision=revision,
-            description="",
-            standard_cost="1.00",
-            on_hand="0.00",
-            non_conform="0.00",
-        )
+    def test_normalize_part_key_handles_numeric_and_alphanumeric_parts(self):
+        self.assertEqual(normalize_part_key("000541"), "541")
+        self.assertEqual(normalize_part_key(541), "541")
+        self.assertEqual(normalize_part_key("  spl34908d01 "), "SPL34908D01")
+        self.assertEqual(normalize_part_key("442B7601"), "442B7601")
+        self.assertIsNone(normalize_part_key(""))
+        self.assertIsNone(normalize_part_key(None))
 
-    def test_wip_prefix_match_includes_suffix_and_prefix_expansion(self):
-        index = build_wip_prefix_index(
+    def test_association_index_uses_explicit_pairs_only(self):
+        index = build_wip_association_index(
             [
-                "W06369",
-                "W06369D01",
-                "W63699D01",
-                "W10664",
-                "W1066485001",
-                "W01528",
-                "W07226",
-                "W07226A",
-                "W07226C",
-                "W07226CB",
-                "W05414D01",
-                "W54174C01",
+                ("1065748001", "W1058479001"),
+                ("24685301", "W24685601"),
+                ("246853011", "W24685601"),
+                ("1069098001", "W1044301001"),
+                ("442B7601", "W442B7701"),
+                ("442B76011", "W442B7701"),
+                ("894546209-6205", "W900746200"),
+                ("SPL34908D01", "W237853006-22IFD"),
+                ("SPL34908D01", "W237852005"),
+                ("SPL34908D01", "W237852005"),
             ]
         )
 
+        self.assertEqual(wips_for_fg("1065748001", index), ["W1058479001"])
+        self.assertEqual(wips_for_fg("01065748001", index), ["W1058479001"])
+        self.assertEqual(wips_for_fg("24685301", index), ["W24685601"])
+        self.assertEqual(wips_for_fg("1069098001", index), ["W1044301001"])
+        self.assertEqual(wips_for_fg("442b7601", index), ["W442B7701"])
+        self.assertEqual(wips_for_fg("894546209-6205", index), ["W900746200"])
         self.assertEqual(
-            wips_for_fg("06369", index), ["W06369", "W06369D01", "W63699D01"]
+            wips_for_fg("SPL34908D01", index),
+            ["W237852005", "W237853006-22IFD"],
         )
-        self.assertEqual(
-            wips_for_fg("10664", index), ["W10664", "W1066485001"]
-        )
-        self.assertEqual(wips_for_fg("1528", index), ["W01528"])
-        self.assertEqual(
-            wips_for_fg("07226", index),
-            ["W07226", "W07226A", "W07226C", "W07226CB"],
-        )
-        self.assertEqual(
-            wips_for_fg("541", index), ["W05414D01", "W54174C01"]
-        )
-        self.assertEqual(wips_for_fg("000541", index), ["W05414D01", "W54174C01"])
+        self.assertEqual(wips_for_fg("10664", index), [])
         self.assertEqual(wips_for_fg("non-numeric", index), [])
-        self.assertEqual(wips_for_fg("999999", index), [])
-
-    def test_wip_prefix_match_deduplicates_inventory_rows(self):
-        self._inventory("W06369", revision="A")
-        self._inventory("W06369", revision="B")
-        self._inventory("W06369D01")
-        index = build_wip_prefix_index(
-            Inventory.objects.filter(item_number__startswith="W").values_list(
-                "item_number", flat=True
-            )
-        )
-        self.assertEqual(wips_for_fg("06369", index), ["W06369", "W06369D01"])
 
     @patch("excel_thing.views.render")
-    def test_demand_data_includes_wip_matches(self, render_mock):
-        self._inventory("W06369")
-        self._inventory("W06369D01")
-        self._inventory("W63699D01")
+    def test_demand_data_includes_explicit_wip_matches(self, render_mock):
+        WipAssociation.objects.create(fg="442B7601", wip="W442B7701")
         DemandRecord.objects.create(
-            material="06369",
-            description="PAD - ASSY, SEAT, 76 IN",
-            unit="Piece",
-            record_type="On-Hand Stock",
-            work_center="Unknown",
+            material="442B7601",
+            description="",
+            unit="",
+            record_type="Actual Requirements",
+            work_center="A20",
             calendar_day=date(2026, 2, 3),
             quantity=1,
         )
@@ -606,19 +782,44 @@ class WipLookupTests(TestCase):
         index_view(RequestFactory().get(reverse("index")))
 
         demand_data = render_mock.call_args.args[2]["demand_data"]
-        self.assertEqual(
-            demand_data[0]["wip"], ["W06369", "W06369D01", "W63699D01"]
-        )
+        self.assertEqual(demand_data[0]["wip"], ["W442B7701"])
 
     def test_wip_lookup_endpoint_returns_batch_results(self):
-        self._inventory("W06369")
-        self._inventory("W06369D01")
-        self._inventory("W63699D01")
-        self._inventory("W10664")
-        self._inventory("W1066485001")
+        WipAssociation.objects.create(fg="1065748001", wip="W1058479001")
+        WipAssociation.objects.create(fg="442B7601", wip="W442B7701")
+        WipAssociation.objects.create(fg="442B76011", wip="W442B7701")
+        WipRequirement.objects.create(
+            wip="W1058479001", required_quantity=10
+        )
+        WipRequirement.objects.create(wip="W442B7701", required_quantity=5)
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W1058479001",
+            revision="A",
+            standard_cost=1,
+            on_hand=3,
+            non_conform=0,
+        )
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W1058479001",
+            revision="B",
+            standard_cost=1,
+            on_hand=4,
+            non_conform=0,
+        )
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="w442b7701",
+            revision="",
+            standard_cost=1,
+            on_hand=5,
+            non_conform=0,
+        )
 
         response = self.client.get(
-            reverse("wip_lookup"), {"fg": "06369, 10664\n06369 999999"}
+            reverse("wip_lookup"),
+            {"fg": "1065748001, 442b7601\n999999, 442B7601"},
         )
 
         self.assertEqual(response.status_code, 200)
@@ -626,56 +827,253 @@ class WipLookupTests(TestCase):
             response.json(),
             {
                 "results": [
-                    {"fg": "06369", "wips": ["W06369", "W06369D01", "W63699D01"]},
-                    {"fg": "10664", "wips": ["W10664", "W1066485001"]},
+                    {
+                        "fg": "1065748001",
+                        "wips": [
+                            {
+                                "wip": "W1058479001",
+                                "requirement": "10.000",
+                                "on_hand": "4.00",
+                                "status": "Make more",
+                                "shortfall": "6.000",
+                            }
+                        ],
+                    },
+                    {
+                        "fg": "442b7601",
+                        "wips": [
+                            {
+                                "wip": "W442B7701",
+                                "requirement": "5.000",
+                                "on_hand": "5.00",
+                                "status": "Good",
+                                "shortfall": None,
+                            }
+                        ],
+                    },
                     {"fg": "999999", "wips": []},
                 ],
+                "associations_loaded": True,
+                "requirements_loaded": True,
                 "inventory_loaded": True,
             },
         )
 
-    def test_real_workbooks_provide_expected_wip_matches(self):
-        self.client.post(
-            reverse("upload_inventory"),
-            {"excel_file": sample_workbook_upload("InventoryLevel.xlsx", "excel_file")},
+    def test_wip_lookup_uses_last_inventory_row_not_sum_or_highest_revision(self):
+        WipAssociation.objects.create(fg="1038047001", wip="W1026315001")
+        WipRequirement.objects.create(
+            wip="W1026315001", required_quantity=10
         )
-        self.client.post(
-            reverse("upload_demand"),
-            {
-                "demand_center_file": sample_workbook_upload(
-                    "ZSS_ANALYSIS_PATTERN - 2026-09-18T071333.127.xls.xlsx",
-                    "demand_center_file",
-                )
-            },
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W1026315001",
+            revision="B",
+            standard_cost=1,
+            on_hand=4,
+            non_conform=0,
+        )
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W1026315001",
+            revision="A",
+            standard_cost=1,
+            on_hand=3,
+            non_conform=0,
         )
 
         response = self.client.get(
-            reverse("wip_lookup"),
-            {"fg": "06369,10664,1528,07226,000541"},
+            reverse("wip_lookup"), {"fg": "1038047001"}
         )
-        self.assertEqual(response.status_code, 200)
-        by_fg = {item["fg"]: item["wips"] for item in response.json()["results"]}
-        self.assertEqual(by_fg["06369"], ["W06369", "W06369D01", "W63699D01"])
-        self.assertIn("W10664", by_fg["10664"])
-        self.assertIn("W1066485001", by_fg["10664"])
-        self.assertEqual(by_fg["1528"], ["W01528"])
-        self.assertEqual(
-            by_fg["07226"], ["W07226", "W07226A", "W07226C", "W07226CB"]
+
+        detail = response.json()["results"][0]["wips"][0]
+        self.assertEqual(detail["on_hand"], "3.00")
+        self.assertEqual(detail["status"], "Make more")
+        self.assertEqual(detail["shortfall"], "7.000")
+
+    def test_wip_lookup_prefers_later_blank_revision_row(self):
+        WipAssociation.objects.create(fg="82437", wip="W82437C39")
+        WipRequirement.objects.create(wip="W82437C39", required_quantity=5)
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W82437C39",
+            revision="A",
+            standard_cost=1,
+            on_hand=2,
+            non_conform=0,
         )
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W82437C39",
+            revision="",
+            standard_cost=1,
+            on_hand=1,
+            non_conform=0,
+        )
+
+        response = self.client.get(reverse("wip_lookup"), {"fg": "82437"})
+
+        detail = response.json()["results"][0]["wips"][0]
+        self.assertEqual(detail["on_hand"], "1.00")
+
+    def test_wip_lookup_endpoint_reports_when_no_associations_are_loaded(self):
+        response = self.client.get(
+            reverse("wip_lookup"), {"fg": "1065748001"}
+        )
+
         self.assertEqual(
-            by_fg["000541"],
+            response.json(),
+            {
+                "results": [
+                    {
+                        "fg": "1065748001",
+                        "wips": [],
+                    }
+                ],
+                "associations_loaded": False,
+                "requirements_loaded": False,
+                "inventory_loaded": False,
+            },
+        )
+
+    def test_wip_lookup_reports_missing_requirement_and_inventory(self):
+        WipAssociation.objects.create(fg="1038047001", wip="W1026315001")
+
+        response = self.client.get(
+            reverse("wip_lookup"), {"fg": "1038047001"}
+        )
+        detail = response.json()["results"][0]["wips"][0]
+        self.assertEqual(detail["status"], "No requirement data")
+        self.assertIsNone(detail["requirement"])
+        self.assertIsNone(detail["on_hand"])
+        self.assertIsNone(detail["shortfall"])
+
+        WipRequirement.objects.create(
+            wip="W1026315001", required_quantity=25
+        )
+        response = self.client.get(
+            reverse("wip_lookup"), {"fg": "1038047001"}
+        )
+        detail = response.json()["results"][0]["wips"][0]
+        self.assertEqual(detail["status"], "Inventory not loaded")
+        self.assertEqual(detail["requirement"], "25.000")
+        self.assertIsNone(detail["on_hand"])
+
+    def test_work_center_upload_imports_demand_and_explicit_associations(self):
+        upload = work_center_upload(
             [
-                "W05414D01",
-                "W05415D01",
-                "W05416D01",
-                "W05417D01",
-                "W05418D01",
-                "W54174C01",
-                "W54175C01",
-                "W54176C01",
-                "W54177C01",
-            ],
+                [
+                    "WP",
+                    "1065748001\n1065748002",
+                    "W1058479001",
+                    0,
+                    5,
+                    7,
+                    "A20",
+                    "",
+                ],
+                [
+                    "WP",
+                    "1065748001",
+                    "W1058479001",
+                    0,
+                    5,
+                    9,
+                    "A20",
+                    "duplicate pair",
+                ],
+                ["FG", None, "1065748001", 100, 200, 0, "A20", ""],
+                ["WP", None, "W999999", 0, 0, 0, "CUT", ""],
+            ]
         )
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertFalse(
+            DemandRecord.objects.filter(material__startswith="W").exists()
+        )
+        fg_rows = DemandRecord.objects.filter(material="1065748001")
+        self.assertEqual(
+            {
+                (row.record_type, row.calendar_day, row.quantity)
+                for row in fg_rows
+            },
+            {
+                ("Actual Requirements", date(2026, 2, 3), Decimal("100.000")),
+                ("Actual Requirements", date(2026, 2, 4), Decimal("200.000")),
+                ("On-Hand Stock", date(2026, 2, 3), Decimal("0.000")),
+            },
+        )
+        self.assertEqual(
+            set(WipAssociation.objects.values_list("fg", "wip")),
+            {
+                ("1065748001", "W1058479001"),
+                ("1065748002", "W1058479001"),
+            },
+        )
+        self.assertFalse(
+            WipAssociation.objects.filter(wip="W999999").exists()
+        )
+        self.assertEqual(
+            {
+                (item.wip, item.required_quantity, item.work_center)
+                for item in WipRequirement.objects.all()
+            },
+            {
+                ("W1058479001", Decimal("10.000"), "A20"),
+                ("W999999", Decimal("0.000"), "CUT"),
+            },
+        )
+
+    def test_work_center_upload_replaces_existing_associations(self):
+        WipAssociation.objects.create(fg="old-fg", wip="WOLD")
+        WipRequirement.objects.create(wip="WOLD", required_quantity=8)
+        upload = work_center_upload(
+            [
+                ["WP", "1065748001", "W1058479001", 1, None, 0, "A20", ""],
+            ]
+        )
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertEqual(
+            list(WipAssociation.objects.values_list("fg", "wip")),
+            [("1065748001", "W1058479001")],
+        )
+        self.assertEqual(
+            list(
+                WipRequirement.objects.values_list(
+                    "wip", "required_quantity"
+                )
+            ),
+            [("W1058479001", Decimal("1.000"))],
+        )
+
+    def test_zss_upload_clears_existing_associations(self):
+        WipAssociation.objects.create(fg="old-fg", wip="WOLD")
+        WipRequirement.objects.create(wip="WOLD", required_quantity=8)
+        upload = zss_upload(
+            [["new-demand", "Part", "Piece", "Open Orders", 1, None, 1]]
+        )
+
+        response = self.client.post(
+            reverse("upload_demand"), {"demand_center_file": upload}
+        )
+
+        self.assertRedirects(
+            response, reverse("index"), fetch_redirect_response=False
+        )
+        self.assertEqual(WipAssociation.objects.count(), 0)
+        self.assertEqual(WipRequirement.objects.count(), 0)
 
 
 class ClearImportedDataCommandTests(TestCase):
@@ -695,6 +1093,8 @@ class ClearImportedDataCommandTests(TestCase):
             on_hand=1,
             non_conform=0,
         )
+        WipAssociation.objects.create(fg="startup-fg", wip="WSTARTUP")
+        WipRequirement.objects.create(wip="WSTARTUP", required_quantity=1)
         user = get_user_model().objects.create_user(
             username="kept-user", password="unused"
         )
@@ -704,6 +1104,8 @@ class ClearImportedDataCommandTests(TestCase):
 
         self.assertEqual(DemandRecord.objects.count(), 0)
         self.assertEqual(Inventory.objects.count(), 0)
+        self.assertEqual(WipAssociation.objects.count(), 0)
+        self.assertEqual(WipRequirement.objects.count(), 0)
         self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
         runserver_handle.assert_called_once()
 
@@ -745,6 +1147,8 @@ class ClearImportedDataCommandTests(TestCase):
             non_conform=0,
         )
         LegacyInventory.objects.create(material="legacy", on_hand=1)
+        WipAssociation.objects.create(fg="startup-fg", wip="WSTARTUP")
+        WipRequirement.objects.create(wip="WSTARTUP", required_quantity=1)
         user = get_user_model().objects.create_user(
             username="kept-user", password="unused"
         )
@@ -755,8 +1159,10 @@ class ClearImportedDataCommandTests(TestCase):
         self.assertEqual(DemandRecord.objects.count(), 0)
         self.assertEqual(Inventory.objects.count(), 0)
         self.assertEqual(LegacyInventory.objects.count(), 0)
+        self.assertEqual(WipAssociation.objects.count(), 0)
+        self.assertEqual(WipRequirement.objects.count(), 0)
         self.assertTrue(get_user_model().objects.filter(pk=user.pk).exists())
-        self.assertIn("Cleared 3 imported record(s).", output.getvalue())
+        self.assertIn("Cleared 5 imported record(s).", output.getvalue())
 
         with patch("excel_thing.views.render") as render_mock:
             index_view(RequestFactory().get(reverse("index")))

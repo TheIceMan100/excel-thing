@@ -1,7 +1,8 @@
 # excel-thing
 
-A small Django dashboard for importing a "Demand by Work Center" workbook and
-an inventory workbook, then filtering the imported demand rows.
+A small Django dashboard for importing an "Items Demand per Work Center"
+workbook (or a legacy ZSS demand workbook) and an inventory workbook, then
+filtering the imported demand rows and looking up finished-good WIP parts.
 
 ## Local development
 
@@ -17,23 +18,47 @@ environment variable (comma-separated).
 
 ## Imports
 
-Demand imports use one Demand by Work Center workbook. It uses the same format
-as a ZSS Analysis workbook regardless of its filename. Its On-Hand Stock,
-Actual Requirements, and Open Orders rows are expanded into dated demand
-records. Imported inventory and demand records are stored in the configured
-database (`DATABASE_URL` when available). Uploads replace all rows of the
-corresponding model, so they are protected by a login in production.
+Demand imports accept an "Items Demand per Work Center" workbook or a legacy
+ZSS Analysis workbook; the format is detected from the workbook headers. For
+the Items Demand per Work Center format, `Sheet1` is imported: FG rows produce
+`Actual Requirements` records for every nonblank dated quantity (including
+zeros) and one `On-Hand Stock` record from the workbook's `On Hand` value.
+
+WIP rows (`CL = WP` or item numbers starting with `W`) are not imported as
+material/demand rows. Instead, their dated quantities are summed into a WIP
+requirement, and their `FG` cell defines FG-to-WIP associations. An FG cell may
+contain several part numbers separated by new lines. Legacy ZSS uploads keep
+their existing behavior and clear the WIP associations and requirements.
+
+Each demand upload replaces demand records, associations, and WIP requirements.
+Imported inventory, demand, association, and requirement records are stored in
+the configured database (`DATABASE_URL` when available). Uploads replace all
+rows of the corresponding model, so they are protected by a login in production.
 
 ## Finished Good to WIP lookup
 
-The dashboard can resolve a Finished Good (FG) material number to associated
-Work-In-Process (WIP) parts from the imported Inventory Level workbook. A WIP
-is matched when its item number starts with `W` and its numeric prefix starts
-with the FG number (leading zeros are ignored), so prefix variants such as
-`06369 -> W06369, W06369D01, W63699D01` are included. WIPs are shown in a
-dedicated FG-to-WIP lookup panel and in the WIP column immediately to the right
-of Material Number in the demand and calendar views. When no matching WIP
-exists in the imported inventory, the UI displays `No WIP found`.
+The dashboard resolves a Finished Good (FG) material number to the Work-In-
+Process (WIP) parts listed for it in the imported demand workbook. The
+association is explicit, not based on similar `W` numbers: for example,
+`1065748001 -> W1058479001`, `SPL34908D01` maps to six WIPs, and
+`W1026315001` is associated with both `1038047001` and `10380470011`. An FG
+cell can list multiple FGs for the same WIP, and one FG can appear on several
+WIP rows.
+Leading zeros are ignored for numeric FG numbers, while alphanumeric codes are
+matched case-insensitively.
+
+The lookup panel accepts a list of FG numbers and shows one result row per
+FG/WIP pair with the WIP requirement, current inventory on hand, and a status.
+Inventory on hand comes from the most recent matching row for the WIP item
+number in the uploaded Inventory Level workbook; when an item appears more than
+once, the last row in the sheet wins. A WIP is `Good` when inventory meets the
+requirement and `Make more` when it does not; the shortfall is shown. If no
+inventory workbook is loaded, the status is `Inventory not loaded`. If no WIP
+requirements are loaded, the status is `No requirement data`.
+
+WIPs also appear in the WIP column immediately to the right of Material Number
+in the demand and calendar views. When no association exists in the imported
+demand workbook, the UI displays `No WIP found`.
 
 Set `REQUIRE_UPLOAD_LOGIN=false` only on a trusted/private deployment where
 unauthenticated uploads are acceptable. In local development (`DEBUG` on) the
@@ -41,7 +66,8 @@ gate is disabled by default. Log in through `/admin/` to upload in production.
 
 Imported data is kept until another upload replaces it. If you want the old
 startup behavior, set `CLEAR_IMPORTED_DATA_ON_START=true` to clear imported
-inventory, demand, and legacy inventory records when `runserver` starts.
+inventory, demand, FG-to-WIP, WIP requirement, and legacy inventory records
+when `runserver` starts.
 Django accounts and other application data are not affected. The
 `clear_imported_data` management command is always available for manual resets.
 
