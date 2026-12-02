@@ -51,7 +51,7 @@
             <label class="drop-zone" for="demandCenterFileInput">
               <span class="drop-icon" aria-hidden="true">DEM</span>
               <span class="drop-title">Choose Items Demand per Work Center file</span>
-              <span class="drop-detail">.xls and .xlsx files; legacy demand workbooks are also accepted</span>
+              <span class="drop-detail">.xls and .xlsx files</span>
               <span class="drop-action" id="demandCenterFileName" data-default-text="Browse file">Browse file</span>
             </label>
             <input class="sr-only" id="demandCenterFileInput" name="demand_center_file" type="file" accept=".xls,.xlsx" data-display-filename="demandCenterFileName" data-submit-on-change required>
@@ -80,7 +80,6 @@
           <h2 id="wipLookupTitle">Finished Good &rarr; WIP lookup</h2>
         </div>
       </div>
-      <p class="wip-lookup-note">Enter one or more Finished Good part numbers (comma, space, or new line separated). Results show associated WIPs, the WIP requirement from the demand workbook, current inventory, and whether more WIP parts should be made.</p>
       {% if not associations_loaded %}
         <p class="wip-lookup-note">No FG-to-WIP associations are loaded yet; lookups will return "No WIP found" until a demand workbook with FG values is imported.</p>
       {% endif %}
