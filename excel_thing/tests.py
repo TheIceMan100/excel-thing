@@ -166,6 +166,7 @@ class ExcelImportTests(TestCase):
         self.assertEqual(list(context["inventory_items"]), [self.inventory])
         self.assertTrue(context["associations_loaded"])
         self.assertTrue(context["requirements_loaded"])
+        self.assertNotEqual(context["asset_version"], "")
 
     @patch("excel_thing.views.render")
     def test_dashboard_provides_all_demand_records_to_the_views(self, render_mock):
@@ -230,15 +231,25 @@ class ExcelImportTests(TestCase):
         self.assertNotIn("Export Data to SQL", content)
         self.assertIn("Net Demand", content)
         self.assertIn("Quantity Sum", content)
-        self.assertIn("Finished Good &rarr; WIP lookup", content)
-        self.assertIn('id="wipLookupInput"', content)
-        self.assertIn('id="wipLookupButton"', content)
+        self.assertIn("Calendar Availability", content)
+        self.assertIn("Grouped by Work Center", content)
+        self.assertIn('id="calendarLookupInput"', content)
+        self.assertIn('id="calendarLookupFrom"', content)
+        self.assertIn('id="calendarLookupTo"', content)
+        self.assertIn('id="calendarLookupButton"', content)
+        self.assertIn('class="quantity-header">OnHand</th>', content)
+        self.assertIn('class="quantity-header">Difference</th>', content)
+        self.assertNotIn("Finished Good &rarr; WIP lookup", content)
+        self.assertNotIn('id="wipLookupInput"', content)
+        self.assertNotIn('id="wipLookupButton"', content)
+        self.assertIn('{{ item.standard_cost|floatformat:2 }}', content)
+        js_path = (
+            Path(__file__).parent / "static" / "excel_thing" / "js" / "auto_upload.js"
+        )
+        self.assertNotIn("controlsPanel", js_path.read_text())
+        self.assertIn("?v={{ asset_version }}", content)
         self.assertIn("Items Demand per Work Center", content)
-        self.assertIn("Results show associated WIPs, the WIP requirement", content)
         self.assertIn("<th scope=\"col\">WIP</th>", content)
-        self.assertIn("<th scope=\"col\">Requirement</th>", content)
-        self.assertIn("<th scope=\"col\">On Hand</th>", content)
-        self.assertIn("<th scope=\"col\">Status</th>", content)
         material_pos = content.index("<th scope=\"col\">Material Number</th>")
         wip_pos = content.index("<th scope=\"col\">WIP</th>", material_pos)
         next_header_pos = content.index("<th scope=\"col\">Description</th>", wip_pos)
@@ -1074,6 +1085,216 @@ class WipLookupTests(TestCase):
         )
         self.assertEqual(WipAssociation.objects.count(), 0)
         self.assertEqual(WipRequirement.objects.count(), 0)
+
+
+class CalendarLookupTests(TestCase):
+    def setUp(self):
+        WipAssociation.objects.create(fg="1038047001", wip="W1026315001")
+
+    def _lookup(
+        self, materials, date_from="2026-02-03", date_to="2026-02-04"
+    ):
+        return self.client.get(
+            reverse("calendar_lookup"),
+            {"materials": materials, "from": date_from, "to": date_to},
+        )
+
+    def test_lookup_combines_availability_and_wip_details(self):
+        WipRequirement.objects.create(
+            wip="W1026315001", required_quantity=10
+        )
+        DemandRecord.objects.create(
+            material="1038047001",
+            description="Finished good",
+            unit="EA",
+            record_type="Actual Requirements",
+            work_center="FAB",
+            calendar_day=date(2026, 2, 3),
+            quantity=10,
+        )
+        DemandRecord.objects.create(
+            material="1038047001",
+            description="Finished good",
+            unit="EA",
+            record_type="Open Orders",
+            work_center="FAB",
+            calendar_day=date(2026, 2, 4),
+            quantity=5,
+        )
+        DemandRecord.objects.create(
+            material="1038047001",
+            description="Finished good",
+            unit="EA",
+            record_type="On-Hand Stock",
+            work_center="FAB",
+            calendar_day=date(2026, 2, 3),
+            quantity=999,
+        )
+        Inventory.objects.create(
+            item_class="FG",
+            item_number="1038047001",
+            revision="",
+            description="Material inventory",
+            standard_cost=1,
+            on_hand=4,
+            non_conform=0,
+        )
+        Inventory.objects.create(
+            item_class="WP",
+            item_number="W1026315001",
+            revision="",
+            description="WIP inventory",
+            standard_cost=1,
+            on_hand=6,
+            non_conform=0,
+        )
+
+        response = self._lookup("1038047001")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["demand_loaded"])
+        self.assertTrue(payload["inventory_loaded"])
+        self.assertTrue(payload["requirements_loaded"])
+        result = payload["results"][0]
+        self.assertEqual(result["material"], "1038047001")
+        self.assertEqual(result["description"], "Finished good")
+        self.assertEqual(result["unit"], "EA")
+        self.assertEqual(result["net_demand"], "15.000")
+        self.assertEqual(result["on_hand"], "4.00")
+        self.assertEqual(result["difference"], "19.000")
+        self.assertEqual(result["status"], "Available")
+        self.assertEqual(
+            result["date_range"], {"from": "2026-02-03", "to": "2026-02-04"}
+        )
+        self.assertEqual(
+            result["wips"],
+            [
+                {
+                    "wip": "W1026315001",
+                    "requirement": "10.000",
+                    "on_hand": "6.00",
+                    "status": "Make more",
+                    "shortfall": "4.000",
+                }
+            ],
+        )
+
+    def test_lookup_only_uses_demand_inside_the_date_range(self):
+        DemandRecord.objects.create(
+            material="1038047001",
+            record_type="Actual Requirements",
+            calendar_day=date(2026, 2, 2),
+            quantity=100,
+        )
+        DemandRecord.objects.create(
+            material="1038047001",
+            record_type="Actual Requirements",
+            calendar_day=date(2026, 2, 3),
+            quantity=7,
+        )
+        Inventory.objects.create(
+            item_class="FG",
+            item_number="1038047001",
+            revision="",
+            description="",
+            standard_cost=1,
+            on_hand=1,
+            non_conform=0,
+        )
+
+        result = self._lookup("1038047001").json()["results"][0]
+
+        self.assertEqual(result["net_demand"], "7.000")
+        self.assertEqual(result["difference"], "8.000")
+
+    def test_lookup_uses_last_inventory_row_and_normalizes_materials(self):
+        Inventory.objects.create(
+            item_class="FG",
+            item_number="000541",
+            revision="",
+            description="",
+            standard_cost=1,
+            on_hand=5,
+            non_conform=0,
+        )
+        Inventory.objects.create(
+            item_class="FG",
+            item_number="541",
+            revision="",
+            description="",
+            standard_cost=1,
+            on_hand=2,
+            non_conform=0,
+        )
+
+        results = self._lookup("000541, 541, 000541").json()["results"]
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["material"], "000541")
+        self.assertEqual(results[0]["net_demand"], "0.000")
+        self.assertEqual(results[0]["on_hand"], "2.00")
+        self.assertEqual(results[0]["difference"], "2.00")
+
+    def test_lookup_reports_missing_inventory_for_material_and_wip(self):
+        WipRequirement.objects.create(
+            wip="W1026315001", required_quantity=10
+        )
+        DemandRecord.objects.create(
+            material="1038047001",
+            record_type="Actual Requirements",
+            calendar_day=date(2026, 2, 3),
+            quantity=10,
+        )
+
+        payload = self._lookup("1038047001").json()
+        result = payload["results"][0]
+
+        self.assertFalse(payload["inventory_loaded"])
+        self.assertIsNone(result["on_hand"])
+        self.assertIsNone(result["difference"])
+        self.assertEqual(result["status"], "Inventory not loaded")
+        self.assertEqual(result["wips"][0]["status"], "Inventory not loaded")
+        self.assertIsNone(result["wips"][0]["on_hand"])
+
+    def test_lookup_uses_inventory_description_without_demand(self):
+        Inventory.objects.create(
+            item_class="FG",
+            item_number="inventory-only",
+            revision="",
+            description="Inventory only part",
+            standard_cost=1,
+            on_hand=7,
+            non_conform=0,
+        )
+
+        result = self._lookup("inventory-only").json()["results"][0]
+
+        self.assertEqual(result["description"], "Inventory only part")
+        self.assertEqual(result["net_demand"], "0.000")
+        self.assertEqual(result["on_hand"], "7.00")
+        self.assertEqual(result["difference"], "7.00")
+        self.assertEqual(result["status"], "Available")
+
+    def test_lookup_reports_when_no_data_exists(self):
+        result = self._lookup("missing-part").json()["results"][0]
+
+        self.assertEqual(result["net_demand"], "0.000")
+        self.assertIsNone(result["on_hand"])
+        self.assertIsNone(result["difference"])
+        self.assertEqual(result["status"], "No data found")
+        self.assertEqual(result["wips"], [])
+
+    def test_lookup_rejects_invalid_date_ranges(self):
+        missing_dates = self._lookup("1038047001", "", "")
+        reversed_dates = self._lookup(
+            "1038047001", date_from="2026-02-04", date_to="2026-02-03"
+        )
+
+        self.assertEqual(missing_dates.status_code, 400)
+        self.assertIn("error", missing_dates.json())
+        self.assertEqual(reversed_dates.status_code, 400)
+        self.assertIn("error", reversed_dates.json())
 
 
 class ClearImportedDataCommandTests(TestCase):

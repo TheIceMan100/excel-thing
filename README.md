@@ -2,7 +2,8 @@
 
 A small Django dashboard for importing an "Items Demand per Work Center"
 workbook (or a legacy ZSS demand workbook) and an inventory workbook, then
-filtering the imported demand rows and looking up finished-good WIP parts.
+filtering the imported demand rows and checking calendar availability with
+finished-good WIP details.
 
 ## Local development
 
@@ -35,30 +36,40 @@ Imported inventory, demand, association, and requirement records are stored in
 the configured database (`DATABASE_URL` when available). Uploads replace all
 rows of the corresponding model, so they are protected by a login in production.
 
-## Finished Good to WIP lookup
+## Calendar availability and WIP lookup
 
-The dashboard resolves a Finished Good (FG) material number to the Work-In-
-Process (WIP) parts listed for it in the imported demand workbook. The
+The results panel has three tabs: `Table`, `Calendar Availability`, and
+`Grouped by Work Center`. The `Calendar Availability` tab accepts a list of
+material numbers plus a From/To date range and returns one row per material
+with Net Demand, OnHand, Difference, and the associated WIP details.
+
+Net Demand is the sum of `Actual Requirements` and `Open Orders` demand records
+inside the selected range; `On-Hand Stock` demand rows are ignored. OnHand is
+the current quantity for the material from the uploaded Inventory Level
+workbook. When an item appears more than once, the last row in the sheet wins.
+Difference is OnHand + Net Demand; a negative difference is shown as `Short`.
+If no inventory workbook is loaded, OnHand and Difference are blank and the
+status is `Inventory not loaded`. Materials with neither demand nor inventory
+records are reported as `No data found`.
+
+The WIP column resolves each Finished Good (FG) material number to the
+Work-In-Process (WIP) parts listed for it in the imported demand workbook. The
 association is explicit, not based on similar `W` numbers: for example,
 `1065748001 -> W1058479001`, `SPL34908D01` maps to six WIPs, and
 `W1026315001` is associated with both `1038047001` and `10380470011`. An FG
 cell can list multiple FGs for the same WIP, and one FG can appear on several
-WIP rows.
-Leading zeros are ignored for numeric FG numbers, while alphanumeric codes are
-matched case-insensitively.
+WIP rows. Leading zeros are ignored for numeric FG numbers, while alphanumeric
+codes are matched case-insensitively. When no association exists in the
+imported demand workbook, the UI displays `No WIP found`.
 
-The lookup panel accepts a list of FG numbers and shows one result row per
-FG/WIP pair with the WIP requirement, current inventory on hand, and a status.
-Inventory on hand comes from the most recent matching row for the WIP item
-number in the uploaded Inventory Level workbook; when an item appears more than
-once, the last row in the sheet wins. A WIP is `Good` when inventory meets the
-requirement and `Make more` when it does not; the shortfall is shown. If no
-inventory workbook is loaded, the status is `Inventory not loaded`. If no WIP
-requirements are loaded, the status is `No requirement data`.
+Each WIP detail shows its requirement, current inventory on hand, and a status.
+A WIP is `Good` when inventory meets the requirement and `Make more` when it
+does not; the shortfall is shown. If no inventory workbook is loaded, the
+status is `Inventory not loaded`. If no WIP requirements are loaded, the status
+is `No requirement data`.
 
 WIPs also appear in the WIP column immediately to the right of Material Number
-in the demand and calendar views. When no association exists in the imported
-demand workbook, the UI displays `No WIP found`.
+in the Table tab.
 
 Set `REQUIRE_UPLOAD_LOGIN=false` only on a trusted/private deployment where
 unauthenticated uploads are acceptable. In local development (`DEBUG` on) the

@@ -5,8 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Excel file program sorter looker thing</title>
-  <link rel="stylesheet" href="{% static 'excel_thing/css/styles.css' %}">
-  <script defer src="{% static 'excel_thing/js/auto_upload.js' %}"></script>
+  <link rel="stylesheet" href="{% static 'excel_thing/css/styles.css' %}?v={{ asset_version }}">
+  <script defer src="{% static 'excel_thing/js/auto_upload.js' %}?v={{ asset_version }}"></script>
 </head>
 <body>
   <main class="app-shell">
@@ -70,44 +70,6 @@
             <input class="sr-only" id="inventoryFileInput" name="excel_file" type="file" accept=".xls,.xlsx" data-display-filename="inventoryFileName" data-submit-on-change required>
           </form>
         </div>
-      </div>
-    </section>
-
-    <section class="panel wip-lookup-panel" aria-labelledby="wipLookupTitle">
-      <div class="panel-heading">
-        <div>
-          <p class="section-label">Lookup</p>
-          <h2 id="wipLookupTitle">Finished Good &rarr; WIP lookup</h2>
-        </div>
-      </div>
-      {% if not associations_loaded %}
-        <p class="wip-lookup-note">No FG-to-WIP associations are loaded yet; lookups will return "No WIP found" until a demand workbook with FG values is imported.</p>
-      {% endif %}
-      {% if not requirements_loaded %}
-        <p class="wip-lookup-note">No WIP requirements are loaded yet; upload an Items Demand per Work Center workbook to see required quantities.</p>
-      {% endif %}
-      {% if not inventory_loaded %}
-        <p class="wip-lookup-note">No inventory workbook is loaded yet; current inventory and make/good status are unavailable until one is imported.</p>
-      {% endif %}
-      <div class="wip-lookup-controls">
-        <label class="sr-only" for="wipLookupInput">Finished Good part numbers</label>
-        <textarea id="wipLookupInput" rows="3" placeholder="e.g. 1038047001, 10380470011"></textarea>
-        <button class="view-btn is-active" id="wipLookupButton" type="button">Look up</button>
-      </div>
-      <p class="field-error" id="wipLookupError" hidden></p>
-      <div class="table-wrap wip-lookup-results" id="wipLookupResults" hidden>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Finished Good</th>
-              <th scope="col">WIP</th>
-              <th scope="col">Requirement</th>
-              <th scope="col">On Hand</th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody id="wipLookupBody"></tbody>
-        </table>
       </div>
     </section>
 
@@ -220,7 +182,7 @@
                   <td>{{ item.item_number }}</td>
                   <td>{{ item.revision }}</td>
                   <td>{{ item.description }}</td>
-                  <td>{{ item.standard_cost }}</td>
+                  <td>{{ item.standard_cost|floatformat:2 }}</td>
                   <td>{{ item.on_hand }}</td>
                   <td>{{ item.non_conform }}</td>
                 </tr>
@@ -243,8 +205,31 @@
       </div>
 
       <div class="calendar-wrap" id="calendarWrap" hidden>
-        <div class="calendar-summary" id="calendarSummary"></div>
-        <div class="table-wrap">
+        {% if not associations_loaded %}
+          <p class="calendar-lookup-note">No FG-to-WIP associations are loaded yet; lookups will show "No WIP found" until a demand workbook with FG values is imported.</p>
+        {% endif %}
+        {% if not requirements_loaded %}
+          <p class="calendar-lookup-note">No WIP requirements are loaded yet; upload an Items Demand per Work Center workbook to see requirement and status details.</p>
+        {% endif %}
+        {% if not inventory_loaded %}
+          <p class="calendar-lookup-note">No inventory workbook is loaded yet; OnHand, Difference, and WIP status will be unavailable until one is imported.</p>
+        {% endif %}
+        <div class="calendar-lookup-controls">
+          <label class="sr-only" for="calendarLookupInput">Material numbers</label>
+          <textarea id="calendarLookupInput" rows="3" placeholder="e.g. 1038047001, 10380470011"></textarea>
+          <div class="calendar-lookup-dates">
+            <label for="calendarLookupFrom">From
+              <input id="calendarLookupFrom" type="date" value="{{ demand_date_min|date:'Y-m-d' }}" min="{{ demand_date_min|date:'Y-m-d' }}" max="{{ demand_date_max|date:'Y-m-d' }}" {% if not demand_loaded %}disabled{% endif %}>
+            </label>
+            <label for="calendarLookupTo">To
+              <input id="calendarLookupTo" type="date" value="{{ demand_date_max|date:'Y-m-d' }}" min="{{ demand_date_min|date:'Y-m-d' }}" max="{{ demand_date_max|date:'Y-m-d' }}" {% if not demand_loaded %}disabled{% endif %}>
+            </label>
+          </div>
+          <button class="view-btn is-active" id="calendarLookupButton" type="button">Look up</button>
+        </div>
+        <p class="field-error" id="calendarLookupError" hidden></p>
+        <div class="table-wrap calendar-lookup-results" id="calendarLookupResults" hidden>
+          <p class="calendar-lookup-summary" id="calendarLookupSummary"></p>
           <table>
             <thead>
               <tr>
@@ -258,7 +243,7 @@
                 <th scope="col">Date Range</th>
               </tr>
             </thead>
-            <tbody id="calendarBody"></tbody>
+            <tbody id="calendarLookupBody"></tbody>
           </table>
         </div>
       </div>
@@ -286,7 +271,7 @@
   </main>
   {{ demand_data|json_script:"demand-data" }}
   <script>
-    window.wipLookupUrl = "{% url 'wip_lookup' %}";
+    window.calendarLookupUrl = "{% url 'calendar_lookup' %}";
   </script>
 </body>
 </html>

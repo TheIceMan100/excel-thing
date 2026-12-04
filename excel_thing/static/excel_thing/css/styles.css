@@ -229,22 +229,23 @@ body {
     color: #b42318;
 }
 
-/* WIP Lookup */
-.wip-lookup-note {
+/* Calendar availability lookup */
+.calendar-lookup-note {
     font-size: 0.85rem;
     color: var(--text-muted);
     margin-bottom: 0.75rem;
 }
 
-.wip-lookup-controls {
+.calendar-lookup-controls {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.75rem;
     align-items: flex-start;
     margin-bottom: 0.75rem;
 }
 
-.wip-lookup-controls textarea {
-    flex: 1;
+.calendar-lookup-controls textarea {
+    flex: 1 1 240px;
     padding: 0.65rem 0.75rem;
     border: 1px solid var(--border-color);
     border-radius: 6px;
@@ -253,12 +254,46 @@ body {
     resize: vertical;
 }
 
-.wip-lookup-controls button {
+.calendar-lookup-dates {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.calendar-lookup-dates label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #344054;
+}
+
+.calendar-lookup-dates input {
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-size: 0.9rem;
+    background-color: #ffffff;
+}
+
+.calendar-lookup-controls button {
     white-space: nowrap;
 }
 
-.wip-lookup-results {
+.calendar-lookup-results {
     margin-top: 0.5rem;
+}
+
+.calendar-lookup-summary {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-bottom: 0.5rem;
+}
+
+.lookup-wip-details {
+    white-space: pre-line;
+    font-size: 0.85rem;
 }
 
 .no-wip {

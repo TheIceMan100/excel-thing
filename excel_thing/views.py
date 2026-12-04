@@ -2,6 +2,7 @@ import re
 import zipfile
 from decimal import Decimal, InvalidOperation
 from functools import wraps
+from pathlib import Path
 
 import pandas as pd
 from django.conf import settings
@@ -14,6 +15,7 @@ from django.forms import DecimalField
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
+from django.utils.dateparse import parse_date
 from openpyxl.utils.exceptions import InvalidFileException
 from xlrd.biffh import XLRDError
 
@@ -22,6 +24,7 @@ from .models import DemandRecord, Inventory, WipAssociation, WipRequirement
 from .utils import (
     build_wip_association_index,
     get_work_center_for_material,
+    normalize_part_key,
     normalize_wip_key,
     wips_for_fg,
 )
@@ -145,7 +148,7 @@ def _detect_import_format(upload):
 
     raise ImportValidationError(
         "Unrecognized demand workbook format. Upload an Items Demand per Work "
-        "Center workbook or a legacy ZSS workbook."
+        "Center workbook or ZSS_ANALYSIS... workbook."
     )
 
 
@@ -605,6 +608,18 @@ def _wip_index():
     return build_wip_association_index(associations)
 
 
+def _static_asset_version():
+    """Return a version key so browsers reload changed dashboard assets."""
+    static_dir = Path(__file__).resolve().parent / "static" / "excel_thing"
+    mtimes = []
+    for relative_path in ("css/styles.css", "js/auto_upload.js"):
+        try:
+            mtimes.append((static_dir / relative_path).stat().st_mtime)
+        except OSError:
+            continue
+    return int(max(mtimes)) if mtimes else ""
+
+
 def index_view(request):
     demand_records = list(
         DemandRecord.objects.order_by("calendar_day", "material", "record_type")
@@ -632,12 +647,16 @@ def index_view(request):
         {
             "demand_records": demand_records,
             "demand_data": demand_data,
+            "demand_loaded": bool(demand_records),
+            "demand_date_min": demand_records[0].calendar_day if demand_records else None,
+            "demand_date_max": demand_records[-1].calendar_day if demand_records else None,
             "inventory_items": inventory_page.object_list,
             "inventory_page": inventory_page,
             "inventory_loaded": Inventory.objects.exists(),
             "associations_loaded": WipAssociation.objects.exists(),
             "requirements_loaded": WipRequirement.objects.exists(),
             "require_upload_login": settings.REQUIRE_UPLOAD_LOGIN,
+            "asset_version": _static_asset_version(),
         },
     )
 
@@ -653,17 +672,29 @@ def _wip_requirement_index():
     return index
 
 
-def _inventory_on_hand_index():
-    """Return the most recent workbook row for each inventory item number."""
+def _inventory_index(normalizer=normalize_wip_key):
+    """Return the most recent inventory workbook row for each item number."""
     latest = {}
-    for item_number, on_hand in Inventory.objects.order_by("pk").values_list(
-        "item_number", "on_hand"
-    ):
-        key = normalize_wip_key(item_number)
+    rows = Inventory.objects.order_by("pk").values_list(
+        "item_number", "on_hand", "description"
+    )
+    for item_number, on_hand, description in rows:
+        key = normalizer(item_number)
         if not key:
             continue
-        latest[key] = on_hand or Decimal("0")
+        latest[key] = {
+            "on_hand": on_hand or Decimal("0"),
+            "description": description or "",
+        }
     return latest
+
+
+def _inventory_on_hand_index(normalizer=normalize_wip_key):
+    """Return the most recent on-hand quantity for each inventory item number."""
+    return {
+        key: row["on_hand"]
+        for key, row in _inventory_index(normalizer).items()
+    }
 
 
 def _wip_detail(
@@ -739,5 +770,150 @@ def wip_lookup_view(request):
             "associations_loaded": WipAssociation.objects.exists(),
             "requirements_loaded": requirements_loaded,
             "inventory_loaded": inventory_loaded,
+        }
+    )
+
+
+def _parse_material_list(raw):
+    seen = set()
+    materials = []
+    for part in re.split(r"[\s,;]+", raw or ""):
+        material = part.strip()
+        if not material:
+            continue
+        key = normalize_part_key(material)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        materials.append(material)
+    return materials
+
+
+def _demand_index():
+    index = {}
+    for record in DemandRecord.objects.values(
+        "material",
+        "description",
+        "unit",
+        "record_type",
+        "calendar_day",
+        "quantity",
+    ):
+        key = normalize_part_key(record["material"])
+        if key is None:
+            continue
+        index.setdefault(key, []).append(record)
+    return index
+
+
+def _calendar_availability(materials, date_from, date_to):
+    demand_index = _demand_index()
+    demand_loaded = bool(demand_index)
+    inventory_loaded = Inventory.objects.exists()
+    inventory_index = _inventory_index(normalize_part_key) if inventory_loaded else {}
+    wip_index = _wip_index()
+    requirement_index = _wip_requirement_index()
+    wip_inventory_index = _inventory_on_hand_index() if inventory_loaded else {}
+    requirements_loaded = WipRequirement.objects.exists()
+
+    results = []
+    for material in materials:
+        key = normalize_part_key(material)
+        material_records = demand_index.get(key, []) if key else []
+        in_range_records = [
+            record
+            for record in material_records
+            if date_from <= record["calendar_day"] <= date_to
+        ]
+        net_demand = sum(
+            (
+                record["quantity"]
+                for record in in_range_records
+                if record["record_type"] in ("Actual Requirements", "Open Orders")
+            ),
+            Decimal("0"),
+        )
+        inventory_row = inventory_index.get(key) if inventory_loaded and key else None
+        on_hand = inventory_row["on_hand"] if inventory_row else None
+        difference = on_hand + net_demand if on_hand is not None else None
+
+        detail_record = (
+            in_range_records[0]
+            if in_range_records
+            else (material_records[0] if material_records else None)
+        )
+        description = (detail_record or {}).get("description") or ""
+        unit = (detail_record or {}).get("unit") or ""
+        if not description and inventory_row:
+            description = inventory_row["description"]
+
+        wip_details = [
+            _wip_detail(
+                wip,
+                requirement_index,
+                wip_inventory_index,
+                inventory_loaded,
+                requirements_loaded,
+            )
+            for wip in wips_for_fg(material, wip_index)
+        ]
+
+        if not material_records and inventory_row is None:
+            status = "No data found"
+        elif not inventory_loaded:
+            status = "Inventory not loaded"
+        elif inventory_row is None:
+            status = "No inventory"
+        elif difference >= 0:
+            status = "Available"
+        else:
+            status = "Short"
+
+        results.append(
+            {
+                "material": material,
+                "description": description,
+                "unit": unit,
+                "wips": wip_details,
+                "net_demand": f"{net_demand:.3f}",
+                "on_hand": str(on_hand) if on_hand is not None else None,
+                "difference": str(difference) if difference is not None else None,
+                "status": status,
+                "date_range": {
+                    "from": date_from.isoformat(),
+                    "to": date_to.isoformat(),
+                },
+            }
+        )
+
+    return results, demand_loaded, inventory_loaded, requirements_loaded
+
+
+def calendar_lookup_view(request):
+    materials = _parse_material_list(request.GET.get("materials", ""))
+    date_from = parse_date(request.GET.get("from", ""))
+    date_to = parse_date(request.GET.get("to", ""))
+    if date_from is None or date_to is None:
+        return JsonResponse(
+            {"error": "Enter a valid From and To date."}, status=400
+        )
+    if date_from > date_to:
+        return JsonResponse(
+            {"error": "The From date must be on or before the To date."},
+            status=400,
+        )
+
+    results, demand_loaded, inventory_loaded, requirements_loaded = (
+        _calendar_availability(materials, date_from, date_to)
+    )
+    return JsonResponse(
+        {
+            "results": results,
+            "demand_loaded": demand_loaded,
+            "inventory_loaded": inventory_loaded,
+            "associations_loaded": WipAssociation.objects.exists(),
+            "requirements_loaded": requirements_loaded,
+            "from": date_from.isoformat(),
+            "to": date_to.isoformat(),
         }
     )
