@@ -54,3 +54,21 @@ class WipRequirement(models.Model):
 
     def __str__(self):
         return f"{self.wip} (Required: {self.required_quantity})"
+
+
+class WipDemandRecord(models.Model):
+    wip = models.CharField(max_length=50, db_index=True)
+    calendar_day = models.DateField(db_index=True)
+    work_center = models.CharField(max_length=50, blank=True, db_index=True)
+    quantity = models.DecimalField(max_digits=13, decimal_places=3)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("wip", "calendar_day", "work_center"),
+                name="unique_wip_day_work_center",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.wip} - {self.calendar_day} ({self.quantity})"

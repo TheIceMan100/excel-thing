@@ -6,12 +6,16 @@ from excel_thing.models import (
     Inventory,
     LegacyInventory,
     WipAssociation,
+    WipDemandRecord,
     WipRequirement,
 )
 
 
 class Command(BaseCommand):
-    help = "Remove imported demand, inventory, FG-to-WIP, and WIP requirement data."
+    help = (
+        "Remove imported demand, inventory, FG-to-WIP, WIP requirement, and "
+        "dated WIP demand data."
+    )
 
     def handle(self, *args, **options):
         with transaction.atomic():
@@ -21,6 +25,7 @@ class Command(BaseCommand):
                 Inventory,
                 LegacyInventory,
                 WipAssociation,
+                WipDemandRecord,
                 WipRequirement,
             ):
                 deleted, _ = model.objects.all().delete()

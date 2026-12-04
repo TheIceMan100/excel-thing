@@ -2,8 +2,8 @@
 
 A small Django dashboard for importing an "Items Demand per Work Center"
 workbook (or a legacy ZSS demand workbook) and an inventory workbook, then
-filtering the imported demand rows and checking calendar availability with
-finished-good WIP details.
+filtering the imported demand rows and checking WIP-centric calendar
+availability.
 
 ## Local development
 
@@ -26,50 +26,40 @@ the Items Demand per Work Center format, `Sheet1` is imported: FG rows produce
 zeros) and one `On-Hand Stock` record from the workbook's `On Hand` value.
 
 WIP rows (`CL = WP` or item numbers starting with `W`) are not imported as
-material/demand rows. Instead, their dated quantities are summed into a WIP
-requirement, and their `FG` cell defines FG-to-WIP associations. An FG cell may
-contain several part numbers separated by new lines. Legacy ZSS uploads keep
-their existing behavior and clear the WIP associations and requirements.
+material/demand rows. Instead, their dated quantities are stored per date for
+the Calendar Availability tab, summed into a WIP requirement, and their `FG`
+cell defines FG-to-WIP associations. An FG cell may contain several part
+numbers separated by new lines. Legacy ZSS uploads keep their existing behavior
+and clear the WIP associations, requirements, and dated WIP demand.
 
-Each demand upload replaces demand records, associations, and WIP requirements.
-Imported inventory, demand, association, and requirement records are stored in
-the configured database (`DATABASE_URL` when available). Uploads replace all
-rows of the corresponding model, so they are protected by a login in production.
+Each demand upload replaces demand records, associations, WIP requirements, and
+dated WIP demand. After upgrading to the dated WIP demand schema, re-import the
+Items Demand per Work Center workbook once so cumulative needs-to-ship can be
+calculated. Imported inventory, demand, association, and requirement records
+are stored in the configured database (`DATABASE_URL` when available). Uploads
+replace all rows of the corresponding model, so they are protected by a login in
+production.
 
-## Calendar availability and WIP lookup
+## Calendar availability
 
-The results panel has three tabs: `Table`, `Calendar Availability`, and
-`Grouped by Work Center`. The `Calendar Availability` tab accepts a list of
-material numbers plus a From/To date range and returns one row per material
-with Net Demand, OnHand, Difference, and the associated WIP details.
+The results panel has two tabs: `Table` and `Calendar Availability`. The
+`Calendar Availability` tab accepts imported part numbers (FG or WIP) plus one
+as-of date and returns one row per WIP with the associated FGs, description,
+standard cost, OnHand, Needs to Ship, status, and work center(s).
 
-Net Demand is the sum of `Actual Requirements` and `Open Orders` demand records
-inside the selected range; `On-Hand Stock` demand rows are ignored. OnHand is
-the current quantity for the material from the uploaded Inventory Level
-workbook. When an item appears more than once, the last row in the sheet wins.
-Difference is OnHand + Net Demand; a negative difference is shown as `Short`.
-If no inventory workbook is loaded, OnHand and Difference are blank and the
-status is `Inventory not loaded`. Materials with neither demand nor inventory
-records are reported as `No data found`.
+Needs to Ship is the gross cumulative quantity from the imported Items Demand
+workbook for that WIP on or before the chosen date. It is not reduced by
+inventory. OnHand and Standard Cost come only from the uploaded Inventory Level
+workbook; when an item appears more than once, the last row in the sheet wins.
+Work centers come from the imported WIP rows. FG inputs resolve to their
+explicitly associated WIPs, and WIP inputs also show the FGs that map to them.
+Associations are not inferred from similar `W` numbers.
 
-The WIP column resolves each Finished Good (FG) material number to the
-Work-In-Process (WIP) parts listed for it in the imported demand workbook. The
-association is explicit, not based on similar `W` numbers: for example,
-`1065748001 -> W1058479001`, `SPL34908D01` maps to six WIPs, and
-`W1026315001` is associated with both `1038047001` and `10380470011`. An FG
-cell can list multiple FGs for the same WIP, and one FG can appear on several
-WIP rows. Leading zeros are ignored for numeric FG numbers, while alphanumeric
-codes are matched case-insensitively. When no association exists in the
-imported demand workbook, the UI displays `No WIP found`.
-
-Each WIP detail shows its requirement, current inventory on hand, and a status.
-A WIP is `Good` when inventory meets the requirement and `Make more` when it
-does not; the shortfall is shown. If no inventory workbook is loaded, the
-status is `Inventory not loaded`. If no WIP requirements are loaded, the status
-is `No requirement data`.
-
-WIPs also appear in the WIP column immediately to the right of Material Number
-in the Table tab.
+A WIP is `Good to go` when OnHand meets or exceeds Needs to Ship and `Make more`
+when it does not; the shortfall is shown. If no inventory workbook is loaded,
+the status is `Inventory not loaded`. If no dated WIP demand is loaded for a
+WIP, the status is `No requirement data`. Inputs without an FG-to-WIP mapping
+are listed as unmatched instead of producing a row.
 
 Set `REQUIRE_UPLOAD_LOGIN=false` only on a trusted/private deployment where
 unauthenticated uploads are acceptable. In local development (`DEBUG` on) the
@@ -77,8 +67,8 @@ gate is disabled by default. Log in through `/admin/` to upload in production.
 
 Imported data is kept until another upload replaces it. If you want the old
 startup behavior, set `CLEAR_IMPORTED_DATA_ON_START=true` to clear imported
-inventory, demand, FG-to-WIP, WIP requirement, and legacy inventory records
-when `runserver` starts.
+inventory, demand, FG-to-WIP, WIP requirement, dated WIP demand, and legacy
+inventory records when `runserver` starts.
 Django accounts and other application data are not affected. The
 `clear_imported_data` management command is always available for manual resets.
 

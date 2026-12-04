@@ -29,18 +29,14 @@ if (demandDataElement) {
   const viewToggle = document.getElementById("viewToggle");
   const tableWrap = document.getElementById("tableWrap");
   const calendarWrap = document.getElementById("calendarWrap");
-  const groupedWrap = document.getElementById("groupedWrap");
   const emptyState = document.getElementById("emptyState");
   const inventoryResults = document.querySelector(".inventory-results");
   const resultsBody = document.getElementById("resultsBody");
-  const groupedBody = document.getElementById("groupedBody");
-  const groupedSummary = document.getElementById("groupedSummary");
   const resultsCount = document.getElementById("resultsCount");
   const statusText = document.getElementById("statusText");
   const viewButtons = [...document.querySelectorAll("#viewToggle .view-btn")];
   const calendarLookupInput = document.getElementById("calendarLookupInput");
-  const calendarLookupFrom = document.getElementById("calendarLookupFrom");
-  const calendarLookupTo = document.getElementById("calendarLookupTo");
+  const calendarLookupDate = document.getElementById("calendarLookupDate");
   const calendarLookupButton = document.getElementById("calendarLookupButton");
   const calendarLookupBody = document.getElementById("calendarLookupBody");
   const calendarLookupResults = document.getElementById("calendarLookupResults");
@@ -69,7 +65,6 @@ if (demandDataElement) {
   };
   const clearResults = () => {
     resultsBody.replaceChildren();
-    groupedBody.replaceChildren();
   };
 
   if (records.length) {
@@ -165,13 +160,6 @@ if (demandDataElement) {
         return asNumber(left.quantity) - asNumber(right.quantity) ||
           left.material.localeCompare(right.material);
       }
-      if (sortMode === "grouped") {
-        return (
-          left.work_center.localeCompare(right.work_center) ||
-          left.material.localeCompare(right.material) ||
-          left.calendar_day.localeCompare(right.calendar_day)
-        );
-      }
       return (
         left.material.localeCompare(right.material) ||
         left.calendar_day.localeCompare(right.calendar_day)
@@ -202,45 +190,31 @@ if (demandDataElement) {
       : String(value);
   };
 
-  const formatWipDetails = (result) => {
-    const wips = Array.isArray(result.wips) ? result.wips : [];
-    if (!wips.length) {
-      return "No WIP found";
+  const formatCost = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
     }
-    return wips
-      .map((detail) => {
-        const parts = [];
-        if (
-          detail.requirement !== null &&
-          detail.requirement !== undefined &&
-          detail.requirement !== ""
-        ) {
-          parts.push(`Req ${formatCalendarNumber(detail.requirement)}`);
-        }
-        if (
-          detail.on_hand !== null &&
-          detail.on_hand !== undefined &&
-          detail.on_hand !== ""
-        ) {
-          parts.push(`On hand ${formatCalendarNumber(detail.on_hand)}`);
-        }
-        let status = detail.status || "";
-        if (status === "Make more" && detail.shortfall) {
-          status += ` (${formatCalendarNumber(detail.shortfall)} short)`;
-        }
-        if (status) {
-          parts.push(status);
-        }
-        return `${detail.wip || ""}${parts.length ? ` — ${parts.join("; ")}` : ""}`;
-      })
-      .join("\n");
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toFixed(2) : String(value);
+  };
+
+  const formatList = (values) =>
+    Array.isArray(values) && values.length ? values.join(", ") : "—";
+
+  const statusClass = (status) => {
+    if (status === "Good to go") {
+      return "status-good";
+    }
+    if (status === "Make more") {
+      return "status-make-more";
+    }
+    return "status-unknown";
   };
 
   const runCalendarLookup = async () => {
     if (
       !calendarLookupInput ||
-      !calendarLookupFrom ||
-      !calendarLookupTo ||
+      !calendarLookupDate ||
       !calendarLookupButton ||
       !calendarLookupBody ||
       !calendarLookupResults
@@ -248,8 +222,7 @@ if (demandDataElement) {
       return;
     }
     const raw = calendarLookupInput.value.trim();
-    const from = calendarLookupFrom.value;
-    const to = calendarLookupTo.value;
+    const asOf = calendarLookupDate.value;
     calendarLookupBody.replaceChildren();
     calendarLookupError.hidden = true;
     calendarLookupError.textContent = "";
@@ -261,11 +234,10 @@ if (demandDataElement) {
       resultsCount.textContent = "Enter materials to look up";
       return;
     }
-    if (!from || !to || from > to) {
+    if (!asOf) {
       calendarLookupResults.hidden = true;
       calendarLookupError.hidden = false;
-      calendarLookupError.textContent =
-        "Enter a valid date range with the start date on or before the end date.";
+      calendarLookupError.textContent = "Enter a valid as-of date.";
       return;
     }
     if (!window.calendarLookupUrl) {
@@ -276,7 +248,7 @@ if (demandDataElement) {
     try {
       const response = await fetch(
         `${window.calendarLookupUrl}?materials=${encodeURIComponent(raw)}` +
-          `&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+          `&date=${encodeURIComponent(asOf)}`,
         { headers: { Accept: "application/json" } }
       );
       const data = await response.json().catch(() => ({}));
@@ -284,65 +256,71 @@ if (demandDataElement) {
         throw new Error(data.error || "lookup failed");
       }
       const results = Array.isArray(data.results) ? data.results : [];
+      const unmatched = Array.isArray(data.unmatched) ? data.unmatched : [];
+      const unmatchedText = unmatched.length
+        ? `No WIP mapping found for: ${unmatched.join(", ")}.`
+        : "";
       if (!results.length) {
         calendarLookupResults.hidden = true;
-        resultsCount.textContent = "No materials found";
+        if (unmatchedText && calendarLookupSummary) {
+          calendarLookupSummary.textContent = unmatchedText;
+          resultsCount.textContent = "No WIP mapping found";
+        } else {
+          resultsCount.textContent = "No materials found";
+        }
         return;
       }
 
       results.forEach((result) => {
         const row = document.createElement("tr");
-        const wipCell = document.createElement("td");
-        wipCell.textContent = formatWipDetails(result);
-        wipCell.classList.add("lookup-wip-details");
-        if (wipCell.textContent === "No WIP found") {
-          wipCell.classList.add("no-wip");
-        }
 
-        const materialCell = document.createElement("td");
-        materialCell.textContent = result.material || "";
-        row.appendChild(materialCell);
-        row.appendChild(wipCell);
-        [result.description, result.unit].forEach((value) => {
-          const cell = document.createElement("td");
-          cell.textContent = value || "";
-          row.appendChild(cell);
-        });
+        const itemCell = document.createElement("td");
+        itemCell.textContent = result.item_number || "";
+        row.appendChild(itemCell);
 
-        [result.net_demand, result.on_hand].forEach((value) => {
+        const fgCell = document.createElement("td");
+        fgCell.textContent = formatList(result.associated_fgs);
+        row.appendChild(fgCell);
+
+        const descriptionCell = document.createElement("td");
+        descriptionCell.textContent = result.description || "";
+        row.appendChild(descriptionCell);
+
+        const costCell = document.createElement("td");
+        costCell.textContent = formatCost(result.standard_cost);
+        row.appendChild(costCell);
+
+        [result.on_hand, result.needs_to_ship].forEach((value) => {
           const cell = document.createElement("td");
           cell.textContent = formatCalendarNumber(value);
           row.appendChild(cell);
         });
 
-        const differenceCell = document.createElement("td");
-        if (result.difference === null || result.difference === undefined) {
-          differenceCell.textContent = result.status || "—";
-          differenceCell.classList.add("status-unknown");
-        } else {
-          differenceCell.textContent = formatCalendarNumber(result.difference);
-          differenceCell.classList.add(
-            Number(result.difference) < 0 ? "status-make-more" : "status-good"
-          );
+        const statusCell = document.createElement("td");
+        let statusText = result.status || "—";
+        if (result.status === "Make more" && result.shortfall) {
+          statusText += ` (${formatCalendarNumber(result.shortfall)} short)`;
         }
-        row.appendChild(differenceCell);
+        statusCell.textContent = statusText;
+        statusCell.classList.add(statusClass(result.status));
+        row.appendChild(statusCell);
 
-        const rangeCell = document.createElement("td");
-        rangeCell.textContent = result.date_range
-          ? `${result.date_range.from} to ${result.date_range.to}`
-          : "";
-        row.appendChild(rangeCell);
+        const workCenterCell = document.createElement("td");
+        workCenterCell.textContent = formatList(result.work_centers);
+        row.appendChild(workCenterCell);
+
         calendarLookupBody.appendChild(row);
       });
 
       if (calendarLookupSummary) {
+        const asOfLabel = data.as_of || asOf;
         calendarLookupSummary.textContent =
-          `${results.length} materials; Net Demand is Actual Requirements and ` +
-          "Open Orders in the selected range. OnHand is current inventory from " +
-          "the Inventory Level workbook, and WIP details show requirement, " +
-          "inventory, and make/good status.";
+          `${results.length} WIP item${results.length === 1 ? "" : "s"} as of ` +
+          `${asOfLabel}; Needs to Ship is cumulative WIP demand through that ` +
+          "date. OnHand and Standard Cost come from the Inventory Level " +
+          `workbook.${unmatchedText ? ` ${unmatchedText}` : ""}`;
       }
-      resultsCount.textContent = `${results.length} materials`;
+      resultsCount.textContent = `${results.length} WIP items`;
       calendarLookupResults.hidden = false;
     } catch (error) {
       calendarLookupResults.hidden = true;
@@ -356,81 +334,6 @@ if (demandDataElement) {
     }
   };
 
-  const renderGrouped = (range) => {
-    const filteredRecords = getFilteredRecords(range);
-    const groups = new Map();
-    filteredRecords.forEach((record) => {
-      const workCenter = record.work_center || "Unknown";
-      const group = groups.get(workCenter) || [];
-      group.push(record);
-      groups.set(workCenter, group);
-    });
-
-    const groupedRows = [...groups.entries()].map(([workCenter, groupRecords]) => {
-      const materials = new Map();
-      groupRecords.forEach((record) => {
-        materials.set(
-          record.material,
-          (materials.get(record.material) || 0) + asNumber(record.quantity)
-        );
-      });
-      const topMaterials = [...materials.entries()]
-        .sort(
-          (left, right) =>
-            Math.abs(right[1]) - Math.abs(left[1]) ||
-            left[0].localeCompare(right[0])
-        )
-        .slice(0, 5)
-        .map(([material, quantity]) => `${material} (${formatQuantity(quantity)})`)
-        .join(", ");
-      const days = [...new Set(groupRecords.map((record) => record.calendar_day))].sort();
-      return {
-        workCenter,
-        groupRecords,
-        materialCount: materials.size,
-        totalQuantity: groupRecords.reduce(
-          (total, record) => total + asNumber(record.quantity),
-          0
-        ),
-        activeDays: days.length,
-        dateRange: days.length ? `${days[0]} to ${days[days.length - 1]}` : "",
-        topMaterials,
-      };
-    });
-
-    groupedRows.sort((left, right) => {
-      if (sortSelect.value === "quantity-desc") {
-        return right.totalQuantity - left.totalQuantity ||
-          left.workCenter.localeCompare(right.workCenter);
-      }
-      if (sortSelect.value === "quantity-asc") {
-        return left.totalQuantity - right.totalQuantity ||
-          left.workCenter.localeCompare(right.workCenter);
-      }
-      return left.workCenter.localeCompare(right.workCenter);
-    });
-
-    groupedRows.forEach((group) => {
-      appendRow(groupedBody, [
-        group.workCenter,
-        String(group.materialCount),
-        formatQuantity(group.totalQuantity),
-        String(group.groupRecords.length),
-        String(group.activeDays),
-        group.dateRange,
-        group.topMaterials,
-      ]);
-    });
-    const materialCount = groupedRows.reduce(
-      (total, group) => total + group.materialCount,
-      0
-    );
-    groupedSummary.textContent =
-      `${groupedRows.length} work centers, ${materialCount} materials, ` +
-      `${filteredRecords.length} records; Quantity Sum includes all selected record types, including On-Hand Stock.`;
-    resultsCount.textContent = `${groupedRows.length} work centers`;
-  };
-
   const render = () => {
     const activeButton = viewButtons.find((button) =>
       button.classList.contains("is-active")
@@ -439,7 +342,6 @@ if (demandDataElement) {
 
     if (view === "calendar") {
       tableWrap.hidden = true;
-      groupedWrap.hidden = true;
       calendarWrap.hidden = false;
       if (!calendarLookupResults || calendarLookupResults.hidden) {
         resultsCount.textContent = "Enter materials to look up";
@@ -449,19 +351,13 @@ if (demandDataElement) {
 
     calendarWrap.hidden = true;
     const range = getRange();
-    tableWrap.hidden = view !== "table" || !range;
-    groupedWrap.hidden = view !== "grouped" || !range;
+    tableWrap.hidden = !range;
     clearResults();
     if (!range) {
-      groupedSummary.textContent = "";
       resultsCount.textContent = "Invalid date range";
       return;
     }
-    if (view === "grouped") {
-      renderGrouped(range);
-    } else {
-      renderTable(range);
-    }
+    renderTable(range);
   };
 
   viewButtons.forEach((button) => {

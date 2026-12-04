@@ -291,11 +291,6 @@ body {
     margin-bottom: 0.5rem;
 }
 
-.lookup-wip-details {
-    white-space: pre-line;
-    font-size: 0.85rem;
-}
-
 .no-wip {
     color: var(--text-muted);
     font-style: italic;

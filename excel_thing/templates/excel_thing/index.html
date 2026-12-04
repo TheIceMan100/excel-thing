@@ -91,7 +91,6 @@
             <option value="material-asc">Material Number</option>
             <option value="quantity-desc">Greatest Quantity (Descending)</option>
             <option value="quantity-asc">Least Quantity (Ascending)</option>
-            <option value="grouped">Group by Work Center</option>
           </select>
         </div>
         <div class="control-group">
@@ -131,7 +130,6 @@
       <div class="view-toggle" id="viewToggle" hidden>
         <button class="view-btn is-active" data-view="table" type="button">Table</button>
         <button class="view-btn" data-view="calendar" type="button">Calendar Availability</button>
-        <button class="view-btn" data-view="grouped" type="button">Grouped by Work Center</button>
       </div>
 
       {% if not demand_records and not inventory_items %}
@@ -206,23 +204,20 @@
 
       <div class="calendar-wrap" id="calendarWrap" hidden>
         {% if not associations_loaded %}
-          <p class="calendar-lookup-note">No FG-to-WIP associations are loaded yet; lookups will show "No WIP found" until a demand workbook with FG values is imported.</p>
+          <p class="calendar-lookup-note">No FG-to-WIP associations are loaded yet; lookups will show "No WIP mapping found" until a demand workbook with FG values is imported.</p>
         {% endif %}
         {% if not requirements_loaded %}
           <p class="calendar-lookup-note">No WIP requirements are loaded yet; upload an Items Demand per Work Center workbook to see requirement and status details.</p>
         {% endif %}
         {% if not inventory_loaded %}
-          <p class="calendar-lookup-note">No inventory workbook is loaded yet; OnHand, Difference, and WIP status will be unavailable until one is imported.</p>
+          <p class="calendar-lookup-note">No inventory workbook is loaded yet; OnHand, Standard Cost, and WIP status will be unavailable until one is imported.</p>
         {% endif %}
         <div class="calendar-lookup-controls">
           <label class="sr-only" for="calendarLookupInput">Material numbers</label>
-          <textarea id="calendarLookupInput" rows="3" placeholder="e.g. 1038047001, 10380470011"></textarea>
+          <textarea id="calendarLookupInput" rows="3" placeholder="e.g. 1038047001, 10380470011, W1026315001"></textarea>
           <div class="calendar-lookup-dates">
-            <label for="calendarLookupFrom">From
-              <input id="calendarLookupFrom" type="date" value="{{ demand_date_min|date:'Y-m-d' }}" min="{{ demand_date_min|date:'Y-m-d' }}" max="{{ demand_date_max|date:'Y-m-d' }}" {% if not demand_loaded %}disabled{% endif %}>
-            </label>
-            <label for="calendarLookupTo">To
-              <input id="calendarLookupTo" type="date" value="{{ demand_date_max|date:'Y-m-d' }}" min="{{ demand_date_min|date:'Y-m-d' }}" max="{{ demand_date_max|date:'Y-m-d' }}" {% if not demand_loaded %}disabled{% endif %}>
+            <label for="calendarLookupDate">As of
+              <input id="calendarLookupDate" type="date" value="{{ demand_date_max|date:'Y-m-d' }}" min="{{ demand_date_min|date:'Y-m-d' }}" max="{{ demand_date_max|date:'Y-m-d' }}" {% if not demand_loaded %}disabled{% endif %}>
             </label>
           </div>
           <button class="view-btn is-active" id="calendarLookupButton" type="button">Look up</button>
@@ -233,37 +228,17 @@
           <table>
             <thead>
               <tr>
-                <th scope="col">Material Number</th>
-                <th scope="col">WIP</th>
+                <th scope="col">Item Number (WIP)</th>
+                <th scope="col">Associated FG</th>
                 <th scope="col">Description</th>
-                <th scope="col">Unit</th>
-                <th scope="col" class="quantity-header">Net Demand</th>
+                <th scope="col" class="quantity-header">Standard Cost</th>
                 <th scope="col" class="quantity-header">OnHand</th>
-                <th scope="col" class="quantity-header">Difference</th>
-                <th scope="col">Date Range</th>
+                <th scope="col" class="quantity-header">Needs to Ship</th>
+                <th scope="col">Status</th>
+                <th scope="col">Work Center(s)</th>
               </tr>
             </thead>
             <tbody id="calendarLookupBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="grouped-wrap" id="groupedWrap" hidden>
-        <div class="grouped-summary" id="groupedSummary"></div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr id="groupedHead">
-                <th scope="col">Work Center</th>
-                <th scope="col">Materials</th>
-                <th scope="col">Quantity Sum</th>
-                <th scope="col">Records</th>
-                <th scope="col">Days Active</th>
-                <th scope="col">Date Range</th>
-                <th scope="col">Top Materials</th>
-              </tr>
-            </thead>
-            <tbody id="groupedBody"></tbody>
           </table>
         </div>
       </div>
