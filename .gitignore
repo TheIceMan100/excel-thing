@@ -15,4 +15,4 @@ ENV/
 # IDE files
 .vscode/
 .ios/
-.DS_Store
+.DS_Storenode_modules/
