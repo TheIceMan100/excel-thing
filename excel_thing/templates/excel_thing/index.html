@@ -123,7 +123,7 @@
           <h2 id="resultsTitle">Material quantities</h2>
         </div>
         <div class="results-count" id="resultsCount">
-          {% if demand_records or inventory_items %}Current imported data{% else %}No data loaded{% endif %}
+          {% if demand_records or inventory_wip_count %}Current imported data{% else %}No data loaded{% endif %}
         </div>
       </div>
 
@@ -132,7 +132,7 @@
         <button class="view-btn" data-view="calendar" type="button">Calendar Availability</button>
       </div>
 
-      {% if not demand_records and not inventory_items %}
+      {% if not demand_records and not inventory_wip_count %}
         <div class="empty-state" id="emptyState">
           <div class="empty-icon" aria-hidden="true">↗</div>
           <h3>Your imported data will appear here</h3>
@@ -158,37 +158,42 @@
         </table>
       </div>
 
-      <div class="inventory-results" {% if not inventory_items %}hidden{% endif %}>
+      <div class="inventory-results" {% if not inventory_wip_count %}hidden{% endif %}>
         <h3>Inventory levels</h3>
+        {% if inventory_as_of %}
+          <p class="inventory-note">Needs to Ship and Status as of {{ inventory_as_of|date:"Y-m-d" }}.</p>
+        {% endif %}
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th scope="col">Class</th>
-                <th scope="col">Item Number</th>
-                <th scope="col">Rev</th>
+                <th scope="col">Item Number (WIP)</th>
+                <th scope="col">Associated FG</th>
                 <th scope="col">Description</th>
                 <th scope="col" class="quantity-header">Standard Cost</th>
-                <th scope="col" class="quantity-header">On Hand</th>
-                <th scope="col" class="quantity-header">Non Conform</th>
+                <th scope="col" class="quantity-header">OnHand</th>
+                <th scope="col" class="quantity-header">Needs to Ship</th>
+                <th scope="col">Status</th>
+                <th scope="col">Work Center(s)</th>
               </tr>
             </thead>
             <tbody>
-              {% for item in inventory_items %}
+              {% for item in inventory_rows %}
                 <tr>
-                  <td>{{ item.item_class }}</td>
                   <td>{{ item.item_number }}</td>
-                  <td>{{ item.revision }}</td>
+                  <td>{% if item.associated_fgs %}{{ item.associated_fgs|join:", " }}{% else %}—{% endif %}</td>
                   <td>{{ item.description }}</td>
-                  <td>{{ item.standard_cost|floatformat:2 }}</td>
-                  <td>{{ item.on_hand }}</td>
-                  <td>{{ item.non_conform }}</td>
+                  <td>{% if item.standard_cost is not None %}{{ item.standard_cost|floatformat:2 }}{% else %}—{% endif %}</td>
+                  <td>{% if item.on_hand is not None %}{{ item.on_hand|floatformat:"-3" }}{% else %}—{% endif %}</td>
+                  <td>{% if item.needs_to_ship is not None %}{{ item.needs_to_ship|floatformat:"-3" }}{% else %}—{% endif %}</td>
+                  <td class="{{ item.status_class }}">{{ item.status }}{% if item.shortfall %} ({{ item.shortfall|floatformat:"-3" }} short){% endif %}</td>
+                  <td>{% if item.work_centers %}{{ item.work_centers|join:", " }}{% else %}—{% endif %}</td>
                 </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
-        <p class="inventory-count">{{ inventory_page.paginator.count }} inventory rows</p>
+        <p class="inventory-count">{{ inventory_wip_count }} WIP inventory rows</p>
         {% if inventory_page.paginator.num_pages > 1 %}
           <nav class="pagination" aria-label="Inventory pages">
             <span>Page {{ inventory_page.number }} of {{ inventory_page.paginator.num_pages }}</span>

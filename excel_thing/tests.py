@@ -170,7 +170,8 @@ class ExcelImportTests(TestCase):
 
         context = render_mock.call_args.args[2]
         self.assertEqual(list(context["demand_records"]), [self.demand])
-        self.assertEqual(list(context["inventory_items"]), [self.inventory])
+        self.assertEqual(context["inventory_rows"], [])
+        self.assertEqual(context["inventory_wip_count"], 0)
         self.assertTrue(context["associations_loaded"])
         self.assertTrue(context["requirements_loaded"])
         self.assertNotEqual(context["asset_version"], "")
@@ -258,6 +259,11 @@ class ExcelImportTests(TestCase):
         self.assertNotIn('id="wipLookupInput"', content)
         self.assertNotIn('id="wipLookupButton"', content)
         self.assertIn('{{ item.standard_cost|floatformat:2 }}', content)
+        self.assertNotIn('<th scope="col">Class</th>', content)
+        self.assertNotIn('<th scope="col">Rev</th>', content)
+        self.assertNotIn('<th scope="col">Non Conform</th>', content)
+        self.assertIn("inventory-note", content)
+        self.assertIn("WIP inventory rows", content)
         js_path = (
             Path(__file__).parent / "static" / "excel_thing" / "js" / "auto_upload.js"
         )
@@ -707,7 +713,7 @@ class ExcelImportTests(TestCase):
         Inventory.objects.bulk_create(
             [
                 Inventory(
-                    item_class="PG",
+                    item_class="WP",
                     item_number=f"page-{index}",
                     revision="",
                     description="",
@@ -720,11 +726,12 @@ class ExcelImportTests(TestCase):
         )
 
         first_page = self.client.get(reverse("index"))
-        self.assertEqual(len(first_page.context["inventory_items"]), 100)
-        self.assertEqual(first_page.context["inventory_page"].paginator.count, 106)
+        self.assertEqual(len(first_page.context["inventory_rows"]), 100)
+        self.assertEqual(first_page.context["inventory_page"].paginator.count, 105)
+        self.assertEqual(first_page.context["inventory_wip_count"], 105)
 
         second_page = self.client.get(reverse("index"), {"inventory_page": 2})
-        self.assertEqual(len(second_page.context["inventory_items"]), 6)
+        self.assertEqual(len(second_page.context["inventory_rows"]), 5)
         self.assertContains(second_page, "Page 2 of 2")
 
     @override_settings(REQUIRE_UPLOAD_LOGIN=True)
@@ -1309,6 +1316,119 @@ class CalendarLookupTests(TestCase):
         self.assertIn("error", invalid_date.json())
 
 
+class InventoryLevelTableTests(TestCase):
+    def _context(self):
+        with patch("excel_thing.views.render") as render_mock:
+            index_view(RequestFactory().get(reverse("index")))
+        return render_mock.call_args.args[2]
+
+    def _inventory(
+        self,
+        item_number,
+        *,
+        item_class="WP",
+        description="",
+        standard_cost="1",
+        on_hand=0,
+    ):
+        return Inventory.objects.create(
+            item_class=item_class,
+            item_number=item_number,
+            revision="",
+            description=description,
+            standard_cost=standard_cost,
+            on_hand=on_hand,
+            non_conform=0,
+        )
+
+    def test_dashboard_lists_only_inventory_wips_with_lookup_details(self):
+        self._inventory(
+            "W1",
+            description="Seat",
+            standard_cost="1.236",
+            on_hand=8,
+        )
+        self._inventory(
+            "FG1",
+            item_class="FG",
+            description="Finished good",
+            standard_cost="9",
+            on_hand=100,
+        )
+        WipAssociation.objects.create(fg="FG-A", wip="W1")
+        WipAssociation.objects.create(fg="FG-B", wip="W1")
+        WipDemandRecord.objects.create(
+            wip="W1", calendar_day=date(2026, 2, 1), work_center="CUT", quantity=5
+        )
+        WipDemandRecord.objects.create(
+            wip="W1", calendar_day=date(2026, 2, 10), work_center="FAB", quantity=7
+        )
+
+        context = self._context()
+
+        self.assertEqual(context["inventory_wip_count"], 1)
+        self.assertEqual(context["inventory_as_of"], date(2026, 2, 10))
+        self.assertEqual(len(context["inventory_rows"]), 1)
+        row = context["inventory_rows"][0]
+        self.assertEqual(row["item_number"], "W1")
+        self.assertEqual(row["associated_fgs"], ["FG-A", "FG-B"])
+        self.assertEqual(row["description"], "Seat")
+        self.assertEqual(Decimal(row["standard_cost"]), Decimal("1.236"))
+        self.assertEqual(row["on_hand"], "8.00")
+        self.assertEqual(row["needs_to_ship"], "12.000")
+        self.assertEqual(row["status"], "Make more")
+        self.assertEqual(row["shortfall"], "4.000")
+        self.assertEqual(row["status_class"], "status-make-more")
+        self.assertEqual(row["work_centers"], ["CUT", "FAB"])
+
+    def test_inventory_wip_rows_use_latest_inventory_and_handle_missing_demand(self):
+        self._inventory(
+            "W1", description="Old", standard_cost="1", on_hand=5
+        )
+        self._inventory(
+            "W1", description="New", standard_cost="2.5", on_hand=9
+        )
+        WipDemandRecord.objects.create(
+            wip="W1", calendar_day=date(2026, 2, 1), work_center="CUT", quantity=2
+        )
+        self._inventory("W2", description="Inventory only", on_hand=3)
+
+        context = self._context()
+
+        self.assertEqual(context["inventory_wip_count"], 2)
+        by_wip = {row["item_number"]: row for row in context["inventory_rows"]}
+        self.assertEqual(by_wip["W1"]["description"], "New")
+        self.assertEqual(Decimal(by_wip["W1"]["standard_cost"]), Decimal("2.5"))
+        self.assertEqual(by_wip["W1"]["on_hand"], "9.00")
+        self.assertEqual(by_wip["W1"]["status"], "Good to go")
+        self.assertEqual(by_wip["W2"]["status"], "No requirement data")
+        self.assertIsNone(by_wip["W2"]["needs_to_ship"])
+        self.assertEqual(by_wip["W2"]["associated_fgs"], [])
+        self.assertEqual(by_wip["W2"]["work_centers"], [])
+
+    def test_inventory_levels_template_renders_lookup_columns_and_status(self):
+        self._inventory(
+            "W1", description="Seat", standard_cost="1.236", on_hand=8
+        )
+        WipAssociation.objects.create(fg="FG-A", wip="W1")
+        WipDemandRecord.objects.create(
+            wip="W1", calendar_day=date(2026, 2, 10), work_center="CUT", quantity=12
+        )
+
+        response = self.client.get(reverse("index"))
+
+        self.assertContains(response, "Item Number (WIP)")
+        self.assertContains(response, "Associated FG")
+        self.assertContains(response, "Needs to Ship")
+        self.assertContains(response, "Work Center(s)")
+        self.assertContains(response, "Needs to Ship and Status as of 2026-02-10")
+        self.assertContains(response, "Make more (4 short)")
+        self.assertContains(response, "FG-A")
+        self.assertNotContains(response, '<th scope="col">Class</th>')
+        self.assertNotContains(response, '<th scope="col">Rev</th>')
+        self.assertNotContains(response, '<th scope="col">Non Conform</th>')
+
+
 class ClearImportedDataCommandTests(TestCase):
     @override_settings(CLEAR_IMPORTED_DATA_ON_START=True)
     @patch.object(DjangoRunserverCommand, "handle")
@@ -1416,7 +1536,8 @@ class ClearImportedDataCommandTests(TestCase):
 
         context = render_mock.call_args.args[2]
         self.assertEqual(list(context["demand_records"]), [])
-        self.assertEqual(list(context["inventory_items"]), [])
+        self.assertEqual(context["inventory_rows"], [])
+        self.assertEqual(context["inventory_wip_count"], 0)
 
 
 class SettingsAndEntrypointTests(SimpleTestCase):

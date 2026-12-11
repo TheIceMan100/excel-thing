@@ -11,6 +11,7 @@ from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Max
 from django.forms import DecimalField
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
@@ -665,9 +666,18 @@ def index_view(request):
         }
         for record in demand_records
     ]
-    inventory_page = Paginator(
-        Inventory.objects.order_by("item_class", "item_number", "revision"), 100
-    ).get_page(request.GET.get("inventory_page"))
+    inventory_as_of = WipDemandRecord.objects.aggregate(
+        latest=Max("calendar_day")
+    )["latest"]
+    inventory_wip_keys = _inventory_wip_keys()
+    inventory_page = Paginator(inventory_wip_keys, 100).get_page(
+        request.GET.get("inventory_page")
+    )
+    availability_indexes = _availability_indexes(inventory_as_of)
+    inventory_rows = [
+        _wip_availability_row(key, inventory_as_of, availability_indexes)
+        for key in inventory_page.object_list
+    ]
     return render(
         request,
         "excel_thing/index.html",
@@ -677,8 +687,10 @@ def index_view(request):
             "demand_loaded": bool(demand_records),
             "demand_date_min": demand_records[0].calendar_day if demand_records else None,
             "demand_date_max": demand_records[-1].calendar_day if demand_records else None,
-            "inventory_items": inventory_page.object_list,
+            "inventory_rows": inventory_rows,
             "inventory_page": inventory_page,
+            "inventory_wip_count": len(inventory_wip_keys),
+            "inventory_as_of": inventory_as_of,
             "inventory_loaded": Inventory.objects.exists(),
             "associations_loaded": WipAssociation.objects.exists(),
             "requirements_loaded": WipRequirement.objects.exists(),
@@ -817,6 +829,27 @@ def _parse_material_list(raw):
     return materials
 
 
+def _inventory_wip_keys():
+    """Return sorted WIP keys that appear in the Inventory Level workbook."""
+    keys = []
+    seen = set()
+    for item_number, item_class in Inventory.objects.order_by("pk").values_list(
+        "item_number", "item_class"
+    ):
+        item_number = (item_number or "").strip()
+        is_wip = (item_class or "").strip().casefold() == "wp" or (
+            item_number.upper().startswith("W")
+        )
+        if not is_wip:
+            continue
+        key = normalize_wip_key(item_number)
+        if key and key not in seen:
+            seen.add(key)
+            keys.append(key)
+    keys.sort()
+    return keys
+
+
 def _known_wip_keys():
     """Return normalized keys for every WIP known from imported data."""
     keys = set()
@@ -885,21 +918,84 @@ def _wip_demand_totals(as_of_date):
         if not key:
             continue
         demand_keys.add(key)
-        if calendar_day <= as_of_date:
+        if as_of_date is not None and calendar_day <= as_of_date:
             totals[key] = totals.get(key, Decimal("0")) + (quantity or Decimal("0"))
     return totals, demand_keys
 
 
-def _calendar_availability(materials, as_of_date):
+def _availability_indexes(as_of_date):
+    """Build the shared lookup indexes used by WIP availability rows."""
     inventory_loaded = Inventory.objects.exists()
-    inventory_index = _inventory_index() if inventory_loaded else {}
-    wip_index = _wip_index()
-    wip_keys = _known_wip_keys()
-    fg_index = _fg_index_for_wips()
-    work_center_index = _wip_work_center_index()
     demand_totals, demand_keys = _wip_demand_totals(as_of_date)
-    demand_loaded = bool(demand_keys)
-    requirements_loaded = WipRequirement.objects.exists()
+    return {
+        "inventory_loaded": inventory_loaded,
+        "inventory_index": _inventory_index() if inventory_loaded else {},
+        "wip_index": _wip_index(),
+        "known_wip_keys": _known_wip_keys(),
+        "fg_index": _fg_index_for_wips(),
+        "work_center_index": _wip_work_center_index(),
+        "demand_totals": demand_totals,
+        "demand_keys": demand_keys,
+        "requirements_loaded": WipRequirement.objects.exists(),
+    }
+
+
+def _wip_availability_row(key, as_of_date, indexes):
+    key = normalize_wip_key(key)
+    if not key:
+        return None
+
+    inventory_loaded = indexes["inventory_loaded"]
+    inventory_row = (
+        indexes["inventory_index"].get(key) if inventory_loaded else None
+    )
+    on_hand = inventory_row["on_hand"] if inventory_row else None
+    description = inventory_row["description"] if inventory_row else ""
+    standard_cost = inventory_row["standard_cost"] if inventory_row else None
+    has_demand = key in indexes["demand_keys"]
+    needs_to_ship = (
+        indexes["demand_totals"].get(key, Decimal("0")) if has_demand else None
+    )
+
+    if not has_demand:
+        status = "No requirement data"
+    elif not inventory_loaded:
+        status = "Inventory not loaded"
+    else:
+        if on_hand is None:
+            on_hand = Decimal("0")
+        status = "Good to go" if on_hand >= needs_to_ship else "Make more"
+
+    shortfall = (
+        needs_to_ship - on_hand
+        if status == "Make more" and needs_to_ship is not None
+        else None
+    )
+    status_class = {
+        "Good to go": "status-good",
+        "Make more": "status-make-more",
+    }.get(status, "status-unknown")
+
+    return {
+        "item_number": key,
+        "associated_fgs": indexes["fg_index"].get(key, []),
+        "description": description,
+        "standard_cost": str(standard_cost) if standard_cost is not None else None,
+        "on_hand": str(on_hand) if on_hand is not None else None,
+        "needs_to_ship": (
+            f"{needs_to_ship:.3f}" if needs_to_ship is not None else None
+        ),
+        "status": status,
+        "status_class": status_class,
+        "shortfall": str(shortfall) if shortfall is not None else None,
+        "work_centers": indexes["work_center_index"].get(key, []),
+        "as_of_date": as_of_date.isoformat() if as_of_date else None,
+    }
+
+
+def _calendar_availability(materials, as_of_date):
+    indexes = _availability_indexes(as_of_date)
+    demand_loaded = bool(indexes["demand_keys"])
 
     selected_wips = {}
     unmatched = []
@@ -912,70 +1008,28 @@ def _calendar_availability(materials, as_of_date):
     for material in materials:
         raw = str(material).strip()
         key = normalize_wip_key(raw)
-        is_wip = key in wip_keys or raw.upper().startswith("W")
+        is_wip = key in indexes["known_wip_keys"] or raw.upper().startswith("W")
         if is_wip:
             add_wip(raw)
             continue
-        associated_wips = wips_for_fg(material, wip_index)
+        associated_wips = wips_for_fg(material, indexes["wip_index"])
         if associated_wips:
             for wip in associated_wips:
                 add_wip(wip)
         else:
             unmatched.append(material)
 
-    results = []
-    for key in sorted(selected_wips):
-        inventory_row = inventory_index.get(key) if inventory_loaded else None
-        on_hand = inventory_row["on_hand"] if inventory_row else None
-        description = inventory_row["description"] if inventory_row else ""
-        standard_cost = inventory_row["standard_cost"] if inventory_row else None
-        has_demand = key in demand_keys
-        needs_to_ship = (
-            demand_totals.get(key, Decimal("0")) if has_demand else None
-        )
-
-        if not has_demand:
-            status = "No requirement data"
-        elif not inventory_loaded:
-            status = "Inventory not loaded"
-        else:
-            if on_hand is None:
-                on_hand = Decimal("0")
-            status = "Good to go" if on_hand >= needs_to_ship else "Make more"
-
-        shortfall = (
-            needs_to_ship - on_hand
-            if status == "Make more" and needs_to_ship is not None
-            else None
-        )
-
-        results.append(
-            {
-                "item_number": key,
-                "associated_fgs": fg_index.get(key, []),
-                "description": description,
-                "standard_cost": (
-                    str(standard_cost) if standard_cost is not None else None
-                ),
-                "on_hand": str(on_hand) if on_hand is not None else None,
-                "needs_to_ship": (
-                    f"{needs_to_ship:.3f}"
-                    if needs_to_ship is not None
-                    else None
-                ),
-                "status": status,
-                "shortfall": str(shortfall) if shortfall is not None else None,
-                "work_centers": work_center_index.get(key, []),
-                "as_of_date": as_of_date.isoformat(),
-            }
-        )
+    results = [
+        _wip_availability_row(key, as_of_date, indexes)
+        for key in sorted(selected_wips)
+    ]
 
     return (
         results,
         unmatched,
         demand_loaded,
-        inventory_loaded,
-        requirements_loaded,
+        indexes["inventory_loaded"],
+        indexes["requirements_loaded"],
     )
 
 

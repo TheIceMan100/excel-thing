@@ -425,6 +425,12 @@ tr:hover {
     color: var(--text-muted);
 }
 
+.inventory-note {
+    margin-bottom: 0.5rem;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
 .pagination {
     display: flex;
     align-items: center;

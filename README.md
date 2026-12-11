@@ -80,5 +80,11 @@ off in production. Set a strong `SECRET_KEY` (the deployment generates one).
 `RENDER_EXTERNAL_HOSTNAME` is added to `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`
 automatically, and the forwarded HTTPS protocol is honored for SSL redirects.
 
-The inventory table is paginated at 100 rows per page because the sample
+The Inventory levels table lists one row per WIP found in the Inventory Level
+workbook (`CL = WP` or item numbers starting with `W`) and uses the same columns
+as the Calendar Availability lookup: Item Number (WIP), Associated FG,
+Description, Standard Cost, OnHand, Needs to Ship, Status, and Work Center(s).
+When a WIP appears more than once in Inventory, the latest row wins. Needs to
+Ship and Status use the latest imported WIP demand date, which is shown above
+the table. The table is paginated at 100 WIP rows per page because the sample
 workbook contains thousands of rows.
