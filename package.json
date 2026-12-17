@@ -1,0 +1,8 @@
+{
+  "dependencies": {
+    "opencode-ai": "^1.19.6"
+  },
+  "allowScripts": {
+    "opencode-ai@1.19.6": true
+  }
+}

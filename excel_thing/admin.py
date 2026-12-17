@@ -1,5 +1,12 @@
 from django.contrib import admin
-from .models import DemandRecord, Inventory, LegacyInventory
+from .models import (
+    DemandRecord,
+    Inventory,
+    LegacyInventory,
+    WipAssociation,
+    WipDemandRecord,
+    WipRequirement,
+)
 
 @admin.register(Inventory)
 class InventoryAdmin(admin.ModelAdmin):
@@ -36,3 +43,23 @@ class DemandRecordAdmin(admin.ModelAdmin):
     list_display = ("material", "work_center", "record_type", "calendar_day", "quantity")
     list_filter = ("record_type", "work_center", "calendar_day")
     search_fields = ("material", "description")
+
+
+@admin.register(WipAssociation)
+class WipAssociationAdmin(admin.ModelAdmin):
+    list_display = ("fg", "wip")
+    search_fields = ("fg", "wip")
+
+
+@admin.register(WipRequirement)
+class WipRequirementAdmin(admin.ModelAdmin):
+    list_display = ("wip", "required_quantity", "work_center")
+    list_filter = ("work_center",)
+    search_fields = ("wip",)
+
+
+@admin.register(WipDemandRecord)
+class WipDemandRecordAdmin(admin.ModelAdmin):
+    list_display = ("wip", "calendar_day", "work_center", "quantity")
+    list_filter = ("work_center", "calendar_day")
+    search_fields = ("wip",)

@@ -1,21 +1,46 @@
 import os
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+
+def _env_flag(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().casefold() in {"1", "true", "yes", "on"}
+
+
+RENDER = _env_flag("RENDER")
+
+
+def _debug_enabled():
+    return _env_flag("DEBUG", default=not RENDER)
+
+
 # SECURITY WARNING: Don't run with debug turned on in production!
-# Render sets an environment variable, or you can check if not in local debug
-DEBUG = os.environ.get("RENDER", "False") != "True"
+DEBUG = _debug_enabled()
 
 # Secure Secret Key handling (falls back to an unsafe default only if local)
-SECRET_KEY = os.environ.get(
-    "SECRET_KEY", 
-    "django-insecure-fallback-key-for-local-dev-only"
-)
+SECRET_KEY = os.environ.get("SECRET_KEY", "")
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = "django-insecure-fallback-key-for-local-dev-only"
+    else:
+        raise ImproperlyConfigured(
+            "SECRET_KEY must be set when DEBUG is disabled."
+        )
 
-# Allowed Hosts for Render
-ALLOWED_HOSTS = ['*']
+# Local development hosts plus the Render hostname when deployed. Additional
+# hosts can be supplied as a comma-separated ALLOWED_HOSTS environment value.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"]
+ALLOWED_HOSTS.extend(
+    host.strip()
+    for host in os.environ.get("ALLOWED_HOSTS", "").split(",")
+    if host.strip()
+)
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -27,7 +52,6 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
 ]
 
-# Render provides the external hostname automatically via RENDER_EXTERNAL_HOSTNAME
 RENDER_EXTERNAL_HOSTNAME = os.environ.get("RENDER_EXTERNAL_HOSTNAME")
 if RENDER_EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
@@ -47,7 +71,14 @@ if DEBUG:
         ]
     )
 elif RENDER_EXTERNAL_HOSTNAME:
-    CSRF_TRUSTED_ORIGINS.append(f"https://{RENDER_EXTERNAL_HOSTNAME}")
+    render_external_url = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
+    CSRF_TRUSTED_ORIGINS.append(
+        render_external_url or f"https://{RENDER_EXTERNAL_HOSTNAME}"
+    )
+
+# Render terminates TLS before the request reaches Gunicorn, so Django needs
+# to read the forwarded protocol to avoid redirecting HTTPS requests forever.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Security headers for production (Render uses HTTPS by default)
 if not DEBUG:
@@ -57,6 +88,14 @@ if not DEBUG:
     SECURE_HSTS_SECONDS = 31536000  # 1 year
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
+
+# Uploads replace all rows of their model. Require a login by default in
+# production; set REQUIRE_UPLOAD_LOGIN=false only on trusted/private networks.
+REQUIRE_UPLOAD_LOGIN = _env_flag("REQUIRE_UPLOAD_LOGIN", default=not DEBUG)
+
+# Imported data is normally kept until an explicit upload replaces it. Opt in
+# to clearing DemandRecord, Inventory, and LegacyInventory on process startup.
+CLEAR_IMPORTED_DATA_ON_START = _env_flag("CLEAR_IMPORTED_DATA_ON_START")
 
 ROOT_URLCONF = 'mysite.urls'
 
@@ -97,11 +136,17 @@ MIDDLEWARE = [
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
+staticfiles_backend = (
+    "django.contrib.staticfiles.storage.StaticFilesStorage"
+    if DEBUG
+    else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+)
+
 STORAGES = {
     "default": {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
     },
     "staticfiles": {
-        "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+        "BACKEND": staticfiles_backend,
     },
 }

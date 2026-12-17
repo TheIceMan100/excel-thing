@@ -22,6 +22,11 @@
     padding: 0;
 }
 
+/* Author display rules would otherwise override the browser's [hidden] rule. */
+[hidden] {
+    display: none !important;
+}
+
 body {
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     background-color: var(--bg-color);
@@ -86,6 +91,23 @@ body {
     height: 8px;
     background-color: #94a3b8;
     border-radius: 50%;
+}
+
+.header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.login-link {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--primary-color);
+    text-decoration: none;
+}
+
+.login-link:hover {
+    text-decoration: underline;
 }
 
 /* Panels */
@@ -207,6 +229,94 @@ body {
     color: #b42318;
 }
 
+/* Calendar availability lookup */
+.calendar-lookup-note {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-bottom: 0.75rem;
+}
+
+.calendar-lookup-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    align-items: flex-start;
+    margin-bottom: 0.75rem;
+}
+
+.calendar-lookup-controls textarea {
+    flex: 1 1 240px;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-size: 0.9rem;
+    font-family: inherit;
+    resize: vertical;
+}
+
+.calendar-lookup-dates {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.calendar-lookup-dates label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #344054;
+}
+
+.calendar-lookup-dates input {
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-size: 0.9rem;
+    background-color: #ffffff;
+}
+
+.calendar-lookup-controls button {
+    white-space: nowrap;
+}
+
+.calendar-lookup-results {
+    margin-top: 0.5rem;
+}
+
+.calendar-lookup-summary {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-bottom: 0.5rem;
+}
+
+.no-wip {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.status-good {
+    color: #166534;
+    font-weight: 700;
+}
+
+.status-make-more {
+    color: #b42318;
+    font-weight: 700;
+}
+
+.status-unknown {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.field-error {
+    font-size: 0.85rem;
+    color: #b42318;
+    margin-bottom: 0.5rem;
+}
+
 /* Controls Grid */
 .controls-grid {
     display: grid;
@@ -307,6 +417,36 @@ th {
 
 tr:hover {
     background-color: #f1f5f9;
+}
+
+.inventory-count {
+    margin-top: 0.75rem;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.inventory-note {
+    margin-bottom: 0.5rem;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+
+.pagination {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.pagination a {
+    color: var(--primary-color);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.pagination a:hover {
+    text-decoration: underline;
 }
 
 /* Empty State */

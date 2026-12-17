@@ -11,8 +11,11 @@ staticfiles/
 venv/
 env/
 ENV/
+.venv/
 
 # IDE files
 .vscode/
 .ios/
-.DS_Store
+.DS_Storenode_modules/
+
+node_modules/

@@ -29,17 +29,19 @@ if (demandDataElement) {
   const viewToggle = document.getElementById("viewToggle");
   const tableWrap = document.getElementById("tableWrap");
   const calendarWrap = document.getElementById("calendarWrap");
-  const groupedWrap = document.getElementById("groupedWrap");
   const emptyState = document.getElementById("emptyState");
   const inventoryResults = document.querySelector(".inventory-results");
   const resultsBody = document.getElementById("resultsBody");
-  const calendarBody = document.getElementById("calendarBody");
-  const groupedBody = document.getElementById("groupedBody");
-  const calendarSummary = document.getElementById("calendarSummary");
-  const groupedSummary = document.getElementById("groupedSummary");
   const resultsCount = document.getElementById("resultsCount");
   const statusText = document.getElementById("statusText");
-  const viewButtons = [...document.querySelectorAll(".view-btn")];
+  const viewButtons = [...document.querySelectorAll("#viewToggle .view-btn")];
+  const calendarLookupInput = document.getElementById("calendarLookupInput");
+  const calendarLookupDate = document.getElementById("calendarLookupDate");
+  const calendarLookupButton = document.getElementById("calendarLookupButton");
+  const calendarLookupBody = document.getElementById("calendarLookupBody");
+  const calendarLookupResults = document.getElementById("calendarLookupResults");
+  const calendarLookupError = document.getElementById("calendarLookupError");
+  const calendarLookupSummary = document.getElementById("calendarLookupSummary");
   const dateValues = records.map((record) => record.calendar_day).sort();
 
   const asNumber = (value) => Number(value) || 0;
@@ -47,19 +49,22 @@ if (demandDataElement) {
     value.toLocaleString(undefined, {
       maximumFractionDigits: 3,
     });
+  const wipText = (record) =>
+    Array.isArray(record.wip) && record.wip.length ? record.wip.join(", ") : "No WIP found";
   const appendRow = (body, values) => {
     const row = document.createElement("tr");
     values.forEach((value) => {
       const cell = document.createElement("td");
       cell.textContent = value == null ? "" : String(value);
+      if (cell.textContent === "No WIP found") {
+        cell.classList.add("no-wip");
+      }
       row.appendChild(cell);
     });
     body.appendChild(row);
   };
   const clearResults = () => {
     resultsBody.replaceChildren();
-    calendarBody.replaceChildren();
-    groupedBody.replaceChildren();
   };
 
   if (records.length) {
@@ -143,27 +148,6 @@ if (demandDataElement) {
     });
   };
 
-  const sortMaterials = (items, quantityFor) => {
-    const sortMode = sortSelect.value;
-    return [...items].sort((left, right) => {
-      if (sortMode === "quantity-desc") {
-        return quantityFor(right) - quantityFor(left) ||
-          left.material.localeCompare(right.material);
-      }
-      if (sortMode === "quantity-asc") {
-        return quantityFor(left) - quantityFor(right) ||
-          left.material.localeCompare(right.material);
-      }
-      if (sortMode === "grouped") {
-        return (
-          left.work_center.localeCompare(right.work_center) ||
-          left.material.localeCompare(right.material)
-        );
-      }
-      return left.material.localeCompare(right.material);
-    });
-  };
-
   const renderTable = (range) => {
     const filteredRecords = getFilteredRecords(range);
     const sortMode = sortSelect.value;
@@ -176,13 +160,6 @@ if (demandDataElement) {
         return asNumber(left.quantity) - asNumber(right.quantity) ||
           left.material.localeCompare(right.material);
       }
-      if (sortMode === "grouped") {
-        return (
-          left.work_center.localeCompare(right.work_center) ||
-          left.material.localeCompare(right.material) ||
-          left.calendar_day.localeCompare(right.calendar_day)
-        );
-      }
       return (
         left.material.localeCompare(right.material) ||
         left.calendar_day.localeCompare(right.calendar_day)
@@ -191,6 +168,7 @@ if (demandDataElement) {
     filteredRecords.forEach((record) => {
       appendRow(resultsBody, [
         record.material,
+        wipText(record),
         record.description,
         record.unit,
         record.record_type,
@@ -202,178 +180,184 @@ if (demandDataElement) {
     resultsCount.textContent = `${filteredRecords.length} records`;
   };
 
-  const renderCalendar = (range) => {
-    const materials = new Map();
-    const relevantRecords = records.filter(matchesTextFilters);
-    relevantRecords.forEach((record) => {
-      const list = materials.get(record.material) || [];
-      list.push(record);
-      materials.set(record.material, list);
-    });
+  const formatCalendarNumber = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    return Number.isFinite(number)
+      ? number.toLocaleString(undefined, { maximumFractionDigits: 3 })
+      : String(value);
+  };
 
-    const availability = [];
-    materials.forEach((materialRecords, material) => {
-      const inRangeRecords = materialRecords.filter(
-        (record) =>
-          record.calendar_day >= range.from && record.calendar_day <= range.to
+  const formatCost = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    return Number.isFinite(number) ? number.toFixed(2) : String(value);
+  };
+
+  const formatList = (values) =>
+    Array.isArray(values) && values.length ? values.join(", ") : "—";
+
+  const statusClass = (status) => {
+    if (status === "Good to go") {
+      return "status-good";
+    }
+    if (status === "Make more") {
+      return "status-make-more";
+    }
+    return "status-unknown";
+  };
+
+  const runCalendarLookup = async () => {
+    if (
+      !calendarLookupInput ||
+      !calendarLookupDate ||
+      !calendarLookupButton ||
+      !calendarLookupBody ||
+      !calendarLookupResults
+    ) {
+      return;
+    }
+    const raw = calendarLookupInput.value.trim();
+    const asOf = calendarLookupDate.value;
+    calendarLookupBody.replaceChildren();
+    calendarLookupError.hidden = true;
+    calendarLookupError.textContent = "";
+    if (calendarLookupSummary) {
+      calendarLookupSummary.textContent = "";
+    }
+    if (!raw) {
+      calendarLookupResults.hidden = true;
+      resultsCount.textContent = "Enter materials to look up";
+      return;
+    }
+    if (!asOf) {
+      calendarLookupResults.hidden = true;
+      calendarLookupError.hidden = false;
+      calendarLookupError.textContent = "Enter a valid as-of date.";
+      return;
+    }
+    if (!window.calendarLookupUrl) {
+      calendarLookupResults.hidden = true;
+      return;
+    }
+    calendarLookupButton.disabled = true;
+    try {
+      const response = await fetch(
+        `${window.calendarLookupUrl}?materials=${encodeURIComponent(raw)}` +
+          `&date=${encodeURIComponent(asOf)}`,
+        { headers: { Accept: "application/json" } }
       );
-      const stockRecords = materialRecords
-        .filter(
-          (record) =>
-            record.record_type === "On-Hand Stock" &&
-            record.calendar_day <= range.from
-        )
-        .sort((left, right) => right.calendar_day.localeCompare(left.calendar_day));
-      const inRangeStock = materialRecords
-        .filter(
-          (record) =>
-            record.record_type === "On-Hand Stock" &&
-            record.calendar_day >= range.from &&
-            record.calendar_day <= range.to
-        )
-        .sort((left, right) => left.calendar_day.localeCompare(right.calendar_day));
-      const openingStock = stockRecords[0] || inRangeStock[0];
-      if (!inRangeRecords.length && !openingStock) {
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || "lookup failed");
+      }
+      const results = Array.isArray(data.results) ? data.results : [];
+      const unmatched = Array.isArray(data.unmatched) ? data.unmatched : [];
+      const unmatchedText = unmatched.length
+        ? `No WIP mapping found for: ${unmatched.join(", ")}.`
+        : "";
+      if (!results.length) {
+        calendarLookupResults.hidden = true;
+        if (unmatchedText && calendarLookupSummary) {
+          calendarLookupSummary.textContent = unmatchedText;
+          resultsCount.textContent = "No WIP mapping found";
+        } else {
+          resultsCount.textContent = "No materials found";
+        }
         return;
       }
 
-      const representative = inRangeRecords[0] || openingStock;
-      const totalQuantity = inRangeRecords.reduce((total, record) => {
-        if (record.record_type === "Actual Requirements" || record.record_type === "Open Orders") {
-          return total + asNumber(record.quantity);
+      results.forEach((result) => {
+        const row = document.createElement("tr");
+
+        const itemCell = document.createElement("td");
+        itemCell.textContent = result.item_number || "";
+        row.appendChild(itemCell);
+
+        const fgCell = document.createElement("td");
+        fgCell.textContent = formatList(result.associated_fgs);
+        row.appendChild(fgCell);
+
+        const descriptionCell = document.createElement("td");
+        descriptionCell.textContent = result.description || "";
+        row.appendChild(descriptionCell);
+
+        const costCell = document.createElement("td");
+        costCell.textContent = formatCost(result.standard_cost);
+        row.appendChild(costCell);
+
+        [result.on_hand, result.needs_to_ship].forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = formatCalendarNumber(value);
+          row.appendChild(cell);
+        });
+
+        const statusCell = document.createElement("td");
+        let statusText = result.status || "—";
+        if (result.status === "Make more" && result.shortfall) {
+          statusText += ` (${formatCalendarNumber(result.shortfall)} short)`;
         }
-        return total;
-      }, 0);
-      const onHand = openingStock ? asNumber(openingStock.quantity) : 0;
-      availability.push({
-        material,
-        description: representative.description,
-        unit: representative.unit,
-        work_center: representative.work_center,
-        totalQuantity,
-        onHand,
-        difference: onHand + totalQuantity,
+        statusCell.textContent = statusText;
+        statusCell.classList.add(statusClass(result.status));
+        row.appendChild(statusCell);
+
+        const workCenterCell = document.createElement("td");
+        workCenterCell.textContent = formatList(result.work_centers);
+        row.appendChild(workCenterCell);
+
+        calendarLookupBody.appendChild(row);
       });
-    });
 
-    const sorted = sortMaterials(availability, (item) => item.totalQuantity);
-    sorted.forEach((item) => {
-      appendRow(calendarBody, [
-        item.material,
-        item.description,
-        item.unit,
-        formatQuantity(item.totalQuantity),
-        formatQuantity(item.onHand),
-        formatQuantity(item.difference),
-        `${range.from} to ${range.to}`,
-      ]);
-    });
-    calendarSummary.textContent =
-      `${sorted.length} materials; Total Quantity is net Open Orders and Actual Requirements, ` +
-      "OnHand is the latest stock quantity on or before the range start (or the earliest in-range stock quantity if none exists), " +
-      "and Difference is projected availability.";
-    resultsCount.textContent = `${sorted.length} materials`;
-  };
-
-  const renderGrouped = (range) => {
-    const filteredRecords = getFilteredRecords(range);
-    const groups = new Map();
-    filteredRecords.forEach((record) => {
-      const workCenter = record.work_center || "Unknown";
-      const group = groups.get(workCenter) || [];
-      group.push(record);
-      groups.set(workCenter, group);
-    });
-
-    const groupedRows = [...groups.entries()].map(([workCenter, groupRecords]) => {
-      const materials = new Map();
-      groupRecords.forEach((record) => {
-        materials.set(
-          record.material,
-          (materials.get(record.material) || 0) + asNumber(record.quantity)
-        );
-      });
-      const topMaterials = [...materials.entries()]
-        .sort(
-          (left, right) =>
-            Math.abs(right[1]) - Math.abs(left[1]) ||
-            left[0].localeCompare(right[0])
-        )
-        .slice(0, 5)
-        .map(([material, quantity]) => `${material} (${formatQuantity(quantity)})`)
-        .join(", ");
-      const days = [...new Set(groupRecords.map((record) => record.calendar_day))].sort();
-      return {
-        workCenter,
-        groupRecords,
-        materialCount: materials.size,
-        totalQuantity: groupRecords.reduce(
-          (total, record) => total + asNumber(record.quantity),
-          0
-        ),
-        activeDays: days.length,
-        dateRange: days.length ? `${days[0]} to ${days[days.length - 1]}` : "",
-        topMaterials,
-      };
-    });
-
-    groupedRows.sort((left, right) => {
-      if (sortSelect.value === "quantity-desc") {
-        return right.totalQuantity - left.totalQuantity ||
-          left.workCenter.localeCompare(right.workCenter);
+      if (calendarLookupSummary) {
+        const asOfLabel = data.as_of || asOf;
+        calendarLookupSummary.textContent =
+          `${results.length} WIP item${results.length === 1 ? "" : "s"} as of ` +
+          `${asOfLabel}; Needs to Ship is cumulative WIP demand through that ` +
+          "date. OnHand and Standard Cost come from the Inventory Level " +
+          `workbook.${unmatchedText ? ` ${unmatchedText}` : ""}`;
       }
-      if (sortSelect.value === "quantity-asc") {
-        return left.totalQuantity - right.totalQuantity ||
-          left.workCenter.localeCompare(right.workCenter);
-      }
-      return left.workCenter.localeCompare(right.workCenter);
-    });
-
-    groupedRows.forEach((group) => {
-      appendRow(groupedBody, [
-        group.workCenter,
-        String(group.materialCount),
-        formatQuantity(group.totalQuantity),
-        String(group.groupRecords.length),
-        String(group.activeDays),
-        group.dateRange,
-        group.topMaterials,
-      ]);
-    });
-    const materialCount = groupedRows.reduce(
-      (total, group) => total + group.materialCount,
-      0
-    );
-    groupedSummary.textContent =
-      `${groupedRows.length} work centers, ${materialCount} materials, ` +
-      `${filteredRecords.length} records`;
-    resultsCount.textContent = `${groupedRows.length} work centers`;
+      resultsCount.textContent = `${results.length} WIP items`;
+      calendarLookupResults.hidden = false;
+    } catch (error) {
+      calendarLookupResults.hidden = true;
+      calendarLookupError.hidden = false;
+      calendarLookupError.textContent =
+        error.message && error.message !== "lookup failed"
+          ? error.message
+          : "Unable to look up calendar availability right now.";
+    } finally {
+      calendarLookupButton.disabled = false;
+    }
   };
 
   const render = () => {
-    const range = getRange();
     const activeButton = viewButtons.find((button) =>
       button.classList.contains("is-active")
     );
     const view = activeButton?.dataset.view || "table";
-    tableWrap.hidden = view !== "table" || !range;
-    calendarWrap.hidden = view !== "calendar" || !range;
-    groupedWrap.hidden = view !== "grouped" || !range;
-    recordTypeFilter.disabled = view === "calendar";
+
+    if (view === "calendar") {
+      tableWrap.hidden = true;
+      calendarWrap.hidden = false;
+      if (!calendarLookupResults || calendarLookupResults.hidden) {
+        resultsCount.textContent = "Enter materials to look up";
+      }
+      return;
+    }
+
+    calendarWrap.hidden = true;
+    const range = getRange();
+    tableWrap.hidden = !range;
     clearResults();
     if (!range) {
-      calendarSummary.textContent = "";
-      groupedSummary.textContent = "";
       resultsCount.textContent = "Invalid date range";
       return;
     }
-    if (view === "calendar") {
-      renderCalendar(range);
-    } else if (view === "grouped") {
-      renderGrouped(range);
-    } else {
-      renderTable(range);
-    }
+    renderTable(range);
   };
 
   viewButtons.forEach((button) => {
@@ -388,6 +372,16 @@ if (demandDataElement) {
       control.addEventListener("input", render);
       control.addEventListener("change", render);
     });
+
+  if (calendarLookupButton && calendarLookupInput) {
+    calendarLookupButton.addEventListener("click", runCalendarLookup);
+    calendarLookupInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        runCalendarLookup();
+      }
+    });
+  }
 
   if (records.length) {
     render();
